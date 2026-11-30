@@ -42,6 +42,14 @@ const MAX_MESSAGES: usize = 30;
 /// seconds.
 const GLIDE: f32 = 0.22;
 const RIPPLE: f32 = 0.45;
+/// How long the character takes to grow when the pointer comes over it, in seconds; how fast its
+/// galaxy turns meanwhile, in radians a second; and the most it turns between two frames, in
+/// seconds, so it does not jump after standing still.
+const HOVER: f32 = 0.2;
+const HOVER_SPIN: f32 = 0.9;
+const MAX_SPIN_STEP: f32 = 0.05;
+/// Faint rings that together make the soft glow around the character under the pointer.
+const HOVER_GLOW_LAYERS: u8 = 7;
 /// The AI's pointer: the spine of an arrow in points, which is drawn grown by `ARROW_ROUND`
 /// (rounding its corners) inside a white edge `ARROW_EDGE` wide.
 const ARROW: [(f32, f32); 7] = [
@@ -177,6 +185,14 @@ pub(super) struct Overlay {
     visibility: f32,
     /// A fade under way: the visibility it began at, and when (set at the next paint).
     fade: Option<(f32, Option<f32>)>,
+    /// The pointer is over the character, and how far it has risen for that, from 0 to 1.
+    hovered: bool,
+    hover: f32,
+    /// A rise under way: the hover it began at, and when (set at the next paint).
+    rise: Option<(f32, Option<f32>)>,
+    /// How far the galaxy in the character has turned, in radians, and when it last turned.
+    spin: f32,
+    spun_at: Option<f32>,
 }
 
 /// The AI's pointer on the session: where it goes, where it set out from (session pixels), since
@@ -242,6 +258,11 @@ impl Overlay {
             time: 0.0,
             visibility: 0.0,
             fade: None,
+            hovered: false,
+            hover: 0.0,
+            rise: None,
+            spin: 0.0,
+            spun_at: None,
         }
     }
 
@@ -287,7 +308,36 @@ impl Overlay {
     pub(super) fn animating(&self) -> bool {
         matches!(self.state, State::Thinking | State::Acting)
             || self.fade.is_some()
+            || self.hovered
+            || self.rise.is_some()
             || self.pointer.as_ref().is_some_and(|pointer| pointer.moving(self.time))
+    }
+
+    /// The pointer came over the character or left it; `true` when that changed.
+    pub(super) fn set_hovered(&mut self, hovered: bool) -> bool {
+        if self.hovered == hovered {
+            return false;
+        }
+        self.hovered = hovered;
+        self.rise = Some((self.hover, None));
+        true
+    }
+
+    /// Brings the character's rise and its galaxy's turn up to the current time.
+    fn advance_avatar(&mut self) {
+        let target = if self.hovered { 1.0 } else { 0.0 };
+        if let Some((from, start)) = &mut self.rise {
+            let progress = ((self.time - *start.get_or_insert(self.time)) / HOVER).clamp(0.0, 1.0);
+            self.hover = *from + (target - *from) * progress;
+            if progress >= 1.0 {
+                self.rise = None;
+            }
+        }
+        let step = self
+            .spun_at
+            .map_or(0.0, |at| (self.time - at).clamp(0.0, MAX_SPIN_STEP));
+        self.spun_at = Some(self.time);
+        self.spin += step * (palette(self.state).1 + HOVER_SPIN * self.hover);
     }
 
     pub(super) fn input_is_empty(&self) -> bool {
@@ -452,6 +502,7 @@ impl Overlay {
             w: size,
             h: size,
         };
+        self.advance_avatar();
         self.paint_avatar(&mut canvas, avatar);
         self.hits.push((avatar, Hit::Avatar));
         // The panel fades in and out; without a fade it is all there or not at all.
@@ -937,29 +988,29 @@ impl Overlay {
         );
     }
 
-    /// The character: a glossy sphere whose colors follow the state and swirl while it works.
+    /// The character: a glass marble with a galaxy inside, in the state's colors, that turns
+    /// while it works; under the pointer it rises and glows, and its galaxy turns into view.
     fn paint_avatar(&self, canvas: &mut Canvas<'_>, rect: Rect) {
         let s = self.scale;
         let theme = self.theme();
+        let (colors, speed) = palette(self.state);
+        let lift = self.hover * self.hover * (3.0 - 2.0 * self.hover);
         let (cx, cy, r) = (
             rect.x + rect.w / 2.0,
             rect.y + rect.h / 2.0,
-            rect.w / 2.0 - 3.0 * s,
+            rect.w / 2.0 - (3.0 - 1.5 * lift) * s,
         );
-        let (colors, speed) = match self.state {
-            State::Idle => ([0x5a_c8_fa, 0x00_7a_ff, 0x5e_5c_e6], 0.0),
-            State::Thinking => ([0xbf_5a_f2, 0x5e_5c_e6, 0xff_37_5f], 2.6),
-            State::Acting => ([0x30_d1_58, 0x64_d2_ff, 0x00_c7_be], 1.8),
-            State::Approval => ([0xff_9f_0a, 0xff_d6_0a, 0xff_37_5f], 0.0),
-            State::TakenOver => ([0x8e_8e_93, 0xae_ae_b2, 0x63_63_66], 0.0),
-        };
-        let phase = self.time * speed;
-        // A glow that breathes while it works, then the sphere on its shadow.
+        // A glow that breathes while it works and grows under the pointer, then the marble on
+        // its shadow.
         let breath = if speed > 0.0 {
             0.5 + 0.5 * (self.time * 3.0).sin()
         } else {
             0.4
         };
+        for layer in 1..=HOVER_GLOW_LAYERS {
+            let reach = f32::from(layer) * 1.4 * lift * s;
+            canvas.circle(cx, cy, r + reach, colors[0], 0.045 * lift);
+        }
         canvas.circle(
             cx,
             cy,
@@ -967,10 +1018,11 @@ impl Overlay {
             colors[1],
             0.14 + 0.12 * breath,
         );
-        canvas.circle(cx, cy + 3.0 * s, r, BLACK, 0.18);
-        canvas.orb(cx, cy, r, colors, phase);
-        canvas.ring(cx, cy, r - 0.5 * s, 1.0 * s, WHITE, 0.35);
-        // What it is doing, in the middle; the sparkle breathes while the model thinks.
+        canvas.circle(cx, cy + (3.0 + 1.5 * lift) * s, r, BLACK, 0.18 + 0.04 * lift);
+        canvas.cosmos(cx, cy, r, colors, self.spin, self.time);
+        canvas.ring(cx, cy, r - 0.5 * s, 1.0 * s, WHITE, 0.3 + 0.15 * lift);
+        // What it is doing, in the middle; the sparkle breathes while the model thinks, and it
+        // all steps back under the pointer to show the galaxy.
         let (glyph, glyph_alpha) = match self.state {
             State::Idle => (Glyph::Sparkles, 0.95),
             State::Thinking => (Glyph::Sparkles, 0.7 + 0.3 * (self.time * 4.0).sin()),
@@ -978,7 +1030,7 @@ impl Overlay {
             State::Approval => (Glyph::Check, 0.95),
             State::TakenOver => (Glyph::Hand, 0.95),
         };
-        canvas.icon(glyph, cx, cy, r * 0.95, WHITE, glyph_alpha);
+        canvas.icon(glyph, cx, cy, r * 0.85, WHITE, glyph_alpha * (1.0 - 0.8 * lift));
         let (dot_x, dot_y) = (rect.x + rect.w - 8.0 * s, rect.y + 8.0 * s);
         // Something unread; an approval needs no dot, as it opens the bubble and the character
         // already turns orange.
@@ -1184,6 +1236,18 @@ fn controls(state: State, typing: bool) -> (&'static [(&'static str, Hit)], Stri
     (buttons, format!("{first} · Esc {escape}"))
 }
 
+/// The character's colors in a state (its galaxy's arms, depths and haze), and how fast the
+/// galaxy turns on its own, in radians a second.
+fn palette(state: State) -> ([Color; 3], f32) {
+    match state {
+        State::Idle => ([0x5a_c8_fa, 0x00_7a_ff, 0x5e_5c_e6], 0.0),
+        State::Thinking => ([0xbf_5a_f2, 0x5e_5c_e6, 0xff_37_5f], 2.6),
+        State::Acting => ([0x30_d1_58, 0x64_d2_ff, 0x00_c7_be], 1.8),
+        State::Approval => ([0xff_9f_0a, 0xff_d6_0a, 0xff_37_5f], 0.0),
+        State::TakenOver => ([0x8e_8e_93, 0xae_ae_b2, 0x63_63_66], 0.0),
+    }
+}
+
 fn state_label(state: State) -> &'static str {
     match state {
         State::Idle => "대기 중",
@@ -1226,7 +1290,7 @@ mod tests {
         };
         let (width, height) = (1280usize, 800usize);
         // Name, state, dark appearance, dark screen behind, and whether anything was said and typed.
-        let scenes: [(&str, State, bool, bool, bool); 9] = [
+        let scenes: [(&str, State, bool, bool, bool); 10] = [
             ("o1-approval", State::Approval, false, false, true),
             ("o2-acting", State::Acting, false, false, true),
             ("o3-thinking-dark", State::Thinking, true, true, true),
@@ -1237,6 +1301,8 @@ mod tests {
             // The glass over a screen of the other brightness: the text must still read.
             ("o8-approval-on-dark-screen", State::Approval, false, true, false),
             ("o9-acting-dark-on-light-screen", State::Acting, true, false, false),
+            // The pointer over the character: its galaxy shows.
+            ("o10-idle-hover", State::Idle, false, true, false),
         ];
         for (name, state, dark, dark_screen, talked) in scenes {
             let mut overlay = Overlay::new(Text::load(), "api.anthropic.com");
@@ -1247,6 +1313,7 @@ mod tests {
                 overlay.say("메모장을 열어서 안녕하세요라고 입력할게요.".into());
             }
             overlay.set_state(state);
+            overlay.set_hovered(name.ends_with("hover"));
             if state == State::Approval {
                 overlay.propose(vec![
                     ("클릭".into(), Some(Point { x: 600, y: 400 })),
@@ -1298,6 +1365,30 @@ mod tests {
                 .save(std::path::Path::new(&dir).join(format!("{name}.png")))
                 .unwrap();
         }
+    }
+
+    #[test]
+    fn the_character_rises_under_the_pointer_and_settles_back() {
+        let mut overlay = Overlay::new(None, "api.anthropic.com");
+        let mut pixels = vec![0u32; 1280 * 800];
+        overlay.paint(&mut pixels, 1280, 800);
+        assert!(!overlay.animating(), "idle stands still");
+        assert!(overlay.set_hovered(true));
+        assert!(!overlay.set_hovered(true), "no change");
+        overlay.paint(&mut pixels, 1280, 800);
+        overlay.set_time(overlay.time + HOVER);
+        overlay.paint(&mut pixels, 1280, 800);
+        assert!((overlay.hover - 1.0).abs() < f32::EPSILON);
+        let spin = overlay.spin;
+        overlay.set_time(overlay.time + 0.01);
+        overlay.paint(&mut pixels, 1280, 800);
+        assert!(overlay.animating() && overlay.spin > spin, "its galaxy turns while hovered");
+        assert!(overlay.set_hovered(false));
+        overlay.paint(&mut pixels, 1280, 800);
+        overlay.set_time(overlay.time + HOVER);
+        overlay.paint(&mut pixels, 1280, 800);
+        assert!(overlay.hover.abs() < f32::EPSILON);
+        assert!(!overlay.animating(), "still again");
     }
 
     /// An overlay showing the AI's pointer over a black 1280x800 session, the window's size.
