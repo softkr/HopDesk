@@ -8,6 +8,15 @@ use super::icons::{self, Glyph};
 /// An `0xRRGGBB` color.
 pub(super) type Color = u32;
 
+/// The deep of space inside the marble, and the warm white of a galaxy's core and its stars.
+const SPACE: Color = 0x05_06_1a;
+const CORE: Color = 0xff_f6_e6;
+/// How far the galaxy's disc is turned (radians) and squashed, as if leaning away.
+const GALAXY_TILT: f32 = -0.45;
+const GALAXY_FLATTEN: f32 = 0.55;
+/// Stars drawn in the galaxy.
+const STARS: u32 = 38;
+
 /// A frame to draw on, in physical pixels.
 pub(super) struct Canvas<'a> {
     pub pixels: &'a mut [u32],
@@ -184,8 +193,74 @@ impl Canvas<'_> {
         }
     }
 
-    /// A glossy sphere whose three colors swirl with `phase` (radians).
-    pub fn orb(&mut self, cx: f32, cy: f32, radius: f32, colors: [Color; 3], phase: f32) {
+    /// A glass marble with a spiral galaxy inside, in `colors` (arms, depths, haze): the galaxy
+    /// has turned `spin` radians, and its stars twinkle with `twinkle` (seconds).
+    pub fn cosmos(&mut self, cx: f32, cy: f32, radius: f32, colors: [Color; 3], spin: f32, twinkle: f32) {
+        let (tilt_sin, tilt_cos) = GALAXY_TILT.sin_cos();
+        let space = mix(SPACE, colors[1], 0.16);
+        self.each_in_sphere(cx, cy, radius, |canvas, x, y, (dx, dy, distance), coverage| {
+            // Seen through curved glass, the middle is magnified.
+            let lens = 0.72 + 0.4 * distance * distance;
+            let (gx, gy) = (dx * lens, dy * lens);
+            // The galaxy's disc leans away: turned, then stretched across.
+            let (u, v) = (
+                gx * tilt_cos + gy * tilt_sin,
+                (gy * tilt_cos - gx * tilt_sin) / GALAXY_FLATTEN,
+            );
+            let (r, angle) = (u.hypot(v), v.atan2(u));
+            // Two arms winding outwards, and a bright core.
+            let arm = (0.5 + 0.5 * (2.0 * (angle - spin) + 5.5 * r).cos()).powi(3);
+            let arms = arm * (1.0 - r).clamp(0.0, 1.0) * 1.3;
+            let core = (-r * r / 0.025).exp();
+            // Clouds of gas drifting slowly behind it.
+            let haze = 0.5 + 0.5 * (dx * 3.1 + spin * 0.3).sin() * (dy * 2.6 - spin * 0.2).cos();
+            let mut color = mix(space, colors[2], haze * haze * 0.55 * (0.3 + distance));
+            color = mix(color, colors[0], arms * 0.9);
+            color = mix(color, CORE, core * 0.95 + arms * arm * 0.25);
+            canvas.blend(x, y, color, coverage);
+        });
+        // Stars in the disc, turning with it (the inner ones faster), each twinkling in turn.
+        let star_scale = radius / 23.0;
+        for index in 0..STARS {
+            let seed = index * 4;
+            let reach = hash(seed).sqrt() * 0.95;
+            let angle = hash(seed + 1) * core::f32::consts::TAU + spin * (0.7 - 0.4 * reach);
+            let brightness = 0.3 + 0.7 * hash(seed + 2).powi(2);
+            let (u, v) = (reach * angle.cos(), reach * angle.sin() * GALAXY_FLATTEN);
+            let (dx, dy) = (u * tilt_cos - v * tilt_sin, u * tilt_sin + v * tilt_cos);
+            let distance = dx.hypot(dy);
+            if distance > 0.9 {
+                continue;
+            }
+            let shine = 0.55 + 0.45 * (twinkle * 2.4 + hash(seed + 3) * 9.0).sin();
+            let alpha = brightness * shine * (1.0 - distance * 0.6);
+            let (sx, sy) = (cx + dx * radius, cy + dy * radius);
+            let size = (0.45 + 0.75 * brightness) * star_scale;
+            if brightness > 0.8 {
+                self.circle(sx, sy, size * 2.6, colors[0], alpha * 0.22);
+            }
+            self.circle(sx, sy, size, CORE, alpha);
+        }
+        // The glass over it: a rim catching the galaxy's light, a highlight from the upper left
+        // and a softer one reflected low.
+        self.each_in_sphere(cx, cy, radius, |canvas, x, y, (dx, dy, distance), coverage| {
+            let rim = ((distance - 0.68) / 0.32).clamp(0.0, 1.0).powi(2);
+            let highlight = (1.0 - (dx + 0.36).hypot(dy + 0.44) / 0.42).max(0.0).powf(1.6);
+            let reflection = (1.0 - (dx - 0.12).hypot(dy - 0.74) / 0.34).max(0.0);
+            canvas.blend(x, y, colors[0], (rim * 0.55 + reflection * 0.22) * coverage);
+            canvas.blend(x, y, 0xff_ff_ff, highlight * 0.75 * coverage);
+        });
+    }
+
+    /// Visits each pixel of a circle with its offsets and distance from the middle in radii, and
+    /// how much of it the circle covers.
+    fn each_in_sphere(
+        &mut self,
+        cx: f32,
+        cy: f32,
+        radius: f32,
+        mut visit: impl FnMut(&mut Self, i32, i32, (f32, f32, f32), f32),
+    ) {
         #[expect(clippy::cast_possible_truncation, reason = "screen coordinates")]
         let (left, top, right, bottom) = (
             (cx - radius).floor() as i32 - 1,
@@ -202,18 +277,9 @@ impl Canvas<'_> {
                 );
                 let distance = dx.hypot(dy);
                 let coverage = ((1.0 - distance) * radius + 0.5).clamp(0.0, 1.0);
-                if coverage <= 0.0 {
-                    continue;
+                if coverage > 0.0 {
+                    visit(self, x, y, (dx, dy, distance), coverage);
                 }
-                let angle = dy.atan2(dx) + phase;
-                let first = 0.5 + 0.5 * (angle + distance * 2.0).sin();
-                let second = 0.5 + 0.5 * (angle - phase * 0.7 + dy * 1.5).cos();
-                let mut color = mix(mix(colors[0], colors[1], first), colors[2], second * 0.6);
-                // Light from the upper left, and a darker rim.
-                let highlight = (1.0 - (dx + 0.35).hypot(dy + 0.4) / 0.9).max(0.0);
-                color = mix(color, 0xff_ff_ff, highlight * highlight * 0.5);
-                color = mix(color, 0x00_00_00, distance.powi(3) * 0.2);
-                self.blend(x, y, color, coverage);
             }
         }
     }
@@ -376,6 +442,17 @@ fn polygon_distance(points: &[(f32, f32)], px: f32, py: f32) -> f32 {
         previous = (bx, by);
     }
     if inside { -distance } else { distance }
+}
+
+/// A number from 0 to 1 that looks random but is the same for the same `seed`.
+fn hash(seed: u32) -> f32 {
+    let mut value = seed.wrapping_add(1).wrapping_mul(0x9e37_79b9);
+    value ^= value >> 15;
+    value = value.wrapping_mul(0x85eb_ca6b);
+    value ^= value >> 13;
+    #[expect(clippy::cast_precision_loss, reason = "16 bits")]
+    let fraction = (value & 0xffff) as f32 / 65535.0;
+    fraction
 }
 
 /// The color `t` of the way from `a` to `b`.

@@ -172,7 +172,13 @@ impl Assistant {
                 #[expect(clippy::cast_possible_truncation, reason = "window coordinates")]
                 let cursor = (position.x as f32, position.y as f32);
                 self.cursor = cursor;
+                self.hover(app);
                 self.drag_to(cursor)
+            }
+            WindowEvent::CursorLeft { .. } => {
+                self.cursor = (f32::NEG_INFINITY, f32::NEG_INFINITY);
+                self.hover(app);
+                false
             }
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
@@ -277,6 +283,15 @@ impl Assistant {
         self.wheel -= whole;
         #[expect(clippy::cast_possible_truncation, reason = "a few lines")]
         overlay.scroll_by(whole as i32);
+    }
+
+    /// Lets the character respond to the pointer coming over it or leaving it.
+    fn hover(&self, app: &App) {
+        let over = self.overlay.borrow().hit(self.cursor.0, self.cursor.1) == Some(Hit::Avatar);
+        if self.overlay.borrow_mut().set_hovered(over || self.drag.is_some()) {
+            self.sync_animation();
+            redraw(app);
+        }
     }
 
     /// Moves the character while it is dragged; `true` keeps the pointer move from the session.
