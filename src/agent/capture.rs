@@ -9,11 +9,26 @@ use image::codecs::png::{CompressionType, FilterType as PngFilter, PngEncoder};
 use image::imageops::{self, FilterType};
 use image::{ExtendedColorType, ImageEncoder as _, Rgba, RgbaImage};
 
-use super::action::Region;
+use super::action::{Point, Region};
 
 /// Longest screenshot side sent to the model. Claude takes up to 2576 px but recommends desktop
 /// screenshots around 1280x800: fewer tokens per step, and clicks land as accurately.
 pub const MAX_LONG_EDGE: u32 = 1280;
+
+/// The AI's pointer as the model sees it: an arrow in screenshot pixels with its tip at the
+/// origin, white inside a black edge `POINTER_EDGE` wide on each side of the outline.
+const POINTER: [(f32, f32); 7] = [
+    (0.0, 0.0),
+    (0.0, 17.0),
+    (4.0, 13.2),
+    (7.0, 20.0),
+    (10.0, 18.7),
+    (7.0, 12.0),
+    (12.0, 12.0),
+];
+const POINTER_EDGE: f32 = 0.9;
+const POINTER_FILL: [u8; 4] = [255, 255, 255, 255];
+const POINTER_OUTLINE: [u8; 4] = [0, 0, 0, 255];
 
 /// The remote screen as RGBA pixels, row by row.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +57,70 @@ pub fn fit((width, height): (u32, u32)) -> (u32, u32) {
         u32::try_from(side.div_ceil(u64::from(long))).map_or(MAX_LONG_EDGE, |side| side.max(1))
     };
     (shrink(width), shrink(height))
+}
+
+/// Draws the AI's pointer with its tip on `at`. The session's frames carry no pointer, so
+/// without this the model cannot see where its click landed, or how far off it was.
+///
+/// It is sized for the screenshot: larger on a screen that [`fit`] scales down.
+pub fn draw_pointer(pixels: &mut Pixels, at: Point) {
+    let (width, height) = (pixels.width as usize, pixels.height as usize);
+    if at.x >= pixels.width || at.y >= pixels.height || pixels.rgba.len() != width * height * 4 {
+        return;
+    }
+    #[expect(clippy::cast_precision_loss, reason = "screen sizes")]
+    let size = (pixels.width.max(pixels.height) as f32 / MAX_LONG_EDGE as f32).max(1.0);
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a few pixels")]
+    let reach = |extent: f32| ((extent + POINTER_EDGE) * size).ceil() as usize;
+    let (extent_x, extent_y) = POINTER.iter().fold((0.0f32, 0.0f32), |(x, y), p| (x.max(p.0), y.max(p.1)));
+    let (tip_x, tip_y) = (at.x as usize, at.y as usize);
+    let left = tip_x.saturating_sub(reach(0.0));
+    let top = tip_y.saturating_sub(reach(0.0));
+    let right = (tip_x + reach(extent_x) + 1).min(width);
+    let bottom = (tip_y + reach(extent_y) + 1).min(height);
+    for y in top..bottom {
+        for x in left..right {
+            // The middle of the pixel, in the arrow's own units from its tip.
+            #[expect(clippy::cast_precision_loss, reason = "a few pixels")]
+            let point = (
+                (x as f32 - tip_x as f32) / size + 0.5 / size,
+                (y as f32 - tip_y as f32) / size + 0.5 / size,
+            );
+            let color = if outline_distance(point) < POINTER_EDGE {
+                POINTER_OUTLINE
+            } else if inside_pointer(point) {
+                POINTER_FILL
+            } else {
+                continue;
+            };
+            pixels.rgba[(y * width + x) * 4..][..4].copy_from_slice(&color);
+        }
+    }
+}
+
+/// The arrow's outline as segments, each corner to the next.
+fn pointer_segments() -> impl Iterator<Item = ((f32, f32), (f32, f32))> {
+    (0..POINTER.len()).map(|index| (POINTER[index], POINTER[(index + 1) % POINTER.len()]))
+}
+
+/// How far `point` is from the arrow's outline.
+fn outline_distance((x, y): (f32, f32)) -> f32 {
+    pointer_segments()
+        .map(|((ax, ay), (bx, by))| {
+            let (dx, dy) = (bx - ax, by - ay);
+            let along = (((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+            (x - ax - dx * along).hypot(y - ay - dy * along)
+        })
+        .fold(f32::INFINITY, f32::min)
+}
+
+/// Whether `point` is within the arrow's outline (even-odd).
+fn inside_pointer((x, y): (f32, f32)) -> bool {
+    pointer_segments()
+        .filter(|((ax, ay), (bx, by))| (*ay > y) != (*by > y) && x < ax + (y - ay) / (by - ay) * (bx - ax))
+        .count()
+        % 2
+        == 1
 }
 
 /// The whole screen.
@@ -151,6 +230,46 @@ mod tests {
         let shot = screenshot(&pixels).unwrap();
         assert_eq!((shot.width, shot.height), (1280, 800));
         assert_eq!(decode(&shot).dimensions(), (1280, 800));
+    }
+
+    #[test]
+    fn the_pointer_is_drawn_with_its_tip_on_the_spot() {
+        let mut pixels = Pixels {
+            width: 60,
+            height: 60,
+            rgba: vec![128; 60 * 60 * 4],
+        };
+        draw_pointer(&mut pixels, Point { x: 20, y: 20 });
+        let at = |x: usize, y: usize| pixels.rgba[(y * 60 + x) * 4..][..4].to_vec();
+        assert_eq!(at(20, 20), [0, 0, 0, 255], "the tip is the pixel pointed at");
+        assert_eq!(at(23, 30), [255, 255, 255, 255], "the arrow's body below the tip");
+        for (x, y) in [(18, 18), (20, 18), (18, 20), (26, 21), (40, 40)] {
+            assert_eq!(at(x, y), [128; 4], "({x}, {y}) is off the arrow");
+        }
+    }
+
+    #[test]
+    fn the_pointer_grows_with_a_screen_that_is_scaled_down() {
+        let mut pixels = Pixels {
+            width: 2560,
+            height: 100,
+            rgba: vec![128; 2560 * 100 * 4],
+        };
+        draw_pointer(&mut pixels, Point { x: 100, y: 10 });
+        let at = |x: usize, y: usize| pixels.rgba[(y * 2560 + x) * 4..][..4].to_vec();
+        // Twice the size, so that it is a system pointer's size in the 1280 px screenshot.
+        assert_eq!(at(106, 30), [255, 255, 255, 255]);
+        assert_eq!(at(100, 10), [0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn a_pointer_at_the_edge_is_cut_off() {
+        let mut pixels = screen(4, 3);
+        draw_pointer(&mut pixels, Point { x: 3, y: 2 });
+        assert_eq!(pixels.rgba[(2 * 4 + 3) * 4..][..4], [0, 0, 0, 255]);
+        assert_eq!(pixels.rgba[..4], [0, 0, 7, 255]);
+        // Off the screen: nothing to draw.
+        draw_pointer(&mut pixels, Point { x: 9, y: 9 });
     }
 
     #[test]

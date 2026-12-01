@@ -127,6 +127,7 @@ pub async fn run<P: Provider, R: Remote>(
         coordinates: options.coordinates,
         approve: options.approve,
         scale: None,
+        pointer: None,
     };
     let mut commands = Commands {
         receiver: commands,
@@ -161,6 +162,9 @@ struct Agent<'a, R, E> {
     approve: bool,
     /// How the last screenshot the model saw maps onto the screen.
     scale: Option<Scale>,
+    /// Where the AI last put the pointer, drawn into what the model sees; `None` until it moves
+    /// the pointer, and again once the person does.
+    pointer: Option<Point>,
 }
 
 impl<R: Remote, E: Fn(Event) + Send + Sync> Agent<'_, R, E> {
@@ -174,6 +178,8 @@ impl<R: Remote, E: Fn(Event) + Send + Sync> Agent<'_, R, E> {
         next: &mut Option<String>,
     ) -> Ended {
         self.taken_over.store(false, Ordering::Relaxed);
+        // The person may have moved the pointer since the last task.
+        self.pointer = None;
         let screen = match self.screenshot().await {
             Ok(shot) => shot,
             Err(error) => return Ended::Failed(format!("{error:#}")),
@@ -313,7 +319,7 @@ impl<R: Remote, E: Fn(Event) + Send + Sync> Agent<'_, R, E> {
         match action {
             Action::Screenshot => Ok(Output::Image(self.screenshot().await?)),
             Action::Zoom { region } => {
-                let pixels = self.remote.snapshot().await?;
+                let pixels = self.snapshot().await?;
                 Ok(Output::Image(capture::capture(&pixels, *region)?))
             }
             Action::CursorPosition => {
@@ -330,6 +336,9 @@ impl<R: Remote, E: Fn(Event) + Send + Sync> Agent<'_, R, E> {
             }
             _ => {
                 self.remote.act(action).await?;
+                if moves_pointer(action) {
+                    self.pointer = Some(self.remote.cursor());
+                }
                 let pressed = matches!(action, Action::Click { .. } | Action::Drag { .. } | Action::MouseDown);
                 (self.emit)(Event::Pointer {
                     at: self.remote.cursor(),
@@ -343,11 +352,34 @@ impl<R: Remote, E: Fn(Event) + Send + Sync> Agent<'_, R, E> {
     /// The whole screen for the model, after input settled; remembers its scale.
     async fn screenshot(&mut self) -> anyhow::Result<Shot> {
         settle(|| self.remote.frames()).await;
-        let pixels = self.remote.snapshot().await?;
+        let pixels = self.snapshot().await?;
         let shot = capture::screenshot(&pixels)?;
         self.scale = Some(Scale::new((pixels.width, pixels.height), (shot.width, shot.height), self.coordinates));
         Ok(shot)
     }
+}
+
+impl<R: Remote, E> Agent<'_, R, E> {
+    /// The screen with the AI's pointer drawn where it last put it, unless the person has moved
+    /// the mouse since: then it is no longer there.
+    async fn snapshot(&mut self) -> anyhow::Result<Pixels> {
+        let mut pixels = self.remote.snapshot().await?;
+        if self.taken_over.load(Ordering::Relaxed) {
+            self.pointer = None;
+        }
+        if let Some(at) = self.pointer {
+            capture::draw_pointer(&mut pixels, at);
+        }
+        Ok(pixels)
+    }
+}
+
+/// Whether the action leaves the pointer at a place the AI chose.
+fn moves_pointer(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::Click { at: Some(_), .. } | Action::Scroll { at: Some(_), .. } | Action::Drag { .. } | Action::MouseMove { .. }
+    )
 }
 
 /// Waits for the screen to stop changing after input; `frames` counts its updates.
@@ -509,11 +541,23 @@ mod tests {
     struct Script {
         replies: VecDeque<Reply>,
         log: Arc<Mutex<Vec<String>>>,
+        /// The first pixel (RGB) of every screen it was shown.
+        corners: Arc<Mutex<Vec<[u8; 3]>>>,
+    }
+
+    impl Script {
+        fn see(&self, screen: Option<&Shot>) {
+            if let Some(screen) = screen {
+                let image = image::load_from_memory(&screen.png).unwrap().to_rgb8();
+                self.corners.lock().unwrap().push(image.get_pixel(0, 0).0);
+            }
+        }
     }
 
     impl Provider for Script {
         fn user(&mut self, text: &str, screen: Option<&Shot>) {
             self.log.lock().unwrap().push(format!("user {text} screen={}", screen.is_some()));
+            self.see(screen);
         }
 
         fn results(&mut self, results: Vec<CallResult>, screen: Option<&Shot>) {
@@ -526,6 +570,7 @@ mod tests {
                 self.log.lock().unwrap().push(format!("result {} {outcome}", result.id));
             }
             self.log.lock().unwrap().push(format!("screen={}", screen.is_some()));
+            self.see(screen);
         }
 
         async fn next(&mut self, _scale: Scale) -> anyhow::Result<Reply> {
@@ -558,7 +603,7 @@ mod tests {
         }
 
         fn cursor(&self) -> Point {
-            Point { x: 1, y: 1 }
+            Point { x: 0, y: 0 }
         }
 
         fn frames(&self) -> u64 {
@@ -582,6 +627,7 @@ mod tests {
         log: Vec<String>,
         acted: Vec<Action>,
         events: Vec<Event>,
+        corners: Vec<[u8; 3]>,
     }
 
     /// Runs the agent on `replies` with `commands` already queued, until they run out.
@@ -594,10 +640,12 @@ mod tests {
         let log = Arc::new(Mutex::new(Vec::new()));
         let acted = Arc::new(Mutex::new(Vec::new()));
         let events = Arc::new(Mutex::new(Vec::new()));
+        let corners = Arc::new(Mutex::new(Vec::new()));
         let taken_over = Arc::new(AtomicBool::new(false));
         let provider = Script {
             replies: replies.into(),
             log: Arc::clone(&log),
+            corners: Arc::clone(&corners),
         };
         let screen = Screen {
             acted: Arc::clone(&acted),
@@ -633,6 +681,7 @@ mod tests {
             log: take(&log),
             acted: take(&acted),
             events: take(&events),
+            corners: take(&corners),
         }
     }
 
@@ -692,10 +741,39 @@ mod tests {
         );
         assert!(run.events.contains(&Event::Say("끝났어요".into())));
         assert!(
-            run.events.contains(&Event::Pointer { at: Point { x: 1, y: 1 }, pressed: true }),
+            run.events.contains(&Event::Pointer { at: Point { x: 0, y: 0 }, pressed: true }),
             "the overlay shows where the AI clicked"
         );
         assert_eq!(run.events.last(), Some(&Event::State(State::Idle)));
+    }
+
+    #[test]
+    fn the_model_sees_its_pointer_once_it_has_moved_it() {
+        let replies = vec![
+            Reply {
+                text: String::new(),
+                calls: vec![click("a")],
+            },
+            Reply::default(),
+        ];
+        let run = run_script(replies, vec![Command::Say("go".into())], false, false);
+        // The screen is white; the pointer's tip (the test screen reports it at the corner) is
+        // drawn only after the click.
+        assert_eq!(run.corners, [[255; 3], [0; 3]]);
+    }
+
+    #[test]
+    fn the_pointer_is_not_shown_where_the_person_left_it() {
+        let replies = vec![
+            Reply {
+                text: String::new(),
+                calls: vec![click("a")],
+            },
+            Reply::default(),
+        ];
+        let run = run_script(replies, vec![Command::Say("go".into()), Command::Approve], false, true);
+        // The person moved the mouse: where the AI put the pointer is no longer where it is.
+        assert_eq!(run.corners, [[255; 3]; 3]);
     }
 
     #[test]
