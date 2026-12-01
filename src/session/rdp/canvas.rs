@@ -8,14 +8,19 @@ use super::icons::{self, Glyph};
 /// An `0xRRGGBB` color.
 pub(super) type Color = u32;
 
-/// The deep of space inside the marble, and the warm white of a galaxy's core and its stars.
-const SPACE: Color = 0x05_06_1a;
-const CORE: Color = 0xff_f6_e6;
-/// How far the galaxy's disc is turned (radians) and squashed, as if leaning away.
-const GALAXY_TILT: f32 = -0.45;
-const GALAXY_FLATTEN: f32 = 0.55;
-/// Stars drawn in the galaxy.
-const STARS: u32 = 38;
+/// The orb's glass: graphite above its wave, darkest just over it, and silver below, lightest
+/// at the bottom.
+const ORB_DARK: (Color, Color) = (0x0b_0c_0f, 0x3a_3c_43);
+const ORB_SILVER: (Color, Color) = (0x74_7a_84, 0xdf_e2_e7);
+/// The wave across the orb's middle: how high it swells and how many radians of it one radius
+/// spans, where it starts, and how far below the middle it runs (radii).
+const ORB_WAVE_HEIGHT: f32 = 0.15;
+const ORB_WAVE_TURNS: f32 = 2.8;
+const ORB_WAVE_START: f32 = 2.4;
+const ORB_WAVE_LEVEL: f32 = 0.04;
+/// How wide the line of light along the wave is, and the glow around it (radii).
+const ORB_LINE: f32 = 0.035;
+const ORB_LINE_GLOW: f32 = 0.13;
 
 /// A frame to draw on, in physical pixels.
 pub(super) struct Canvas<'a> {
@@ -193,62 +198,36 @@ impl Canvas<'_> {
         }
     }
 
-    /// A glass marble with a spiral galaxy inside, in `colors` (arms, depths, haze): the galaxy
-    /// has turned `spin` radians, and its stars twinkle with `twinkle` (seconds).
-    pub fn cosmos(&mut self, cx: f32, cy: f32, radius: f32, colors: [Color; 3], spin: f32, twinkle: f32) {
-        let (tilt_sin, tilt_cos) = GALAXY_TILT.sin_cos();
-        let space = mix(SPACE, colors[1], 0.16);
+    /// A glass orb, graphite above and silver below a wave of light that runs across it from
+    /// `colors[0]` through `colors[1]` to `colors[2]`, like the one macOS shows for Siri; the
+    /// wave has flowed `flow` radians.
+    pub fn orb(&mut self, cx: f32, cy: f32, radius: f32, colors: [Color; 3], flow: f32) {
         self.each_in_sphere(cx, cy, radius, |canvas, x, y, (dx, dy, distance), coverage| {
-            // Seen through curved glass, the middle is magnified.
-            let lens = 0.72 + 0.4 * distance * distance;
-            let (gx, gy) = (dx * lens, dy * lens);
-            // The galaxy's disc leans away: turned, then stretched across.
-            let (u, v) = (
-                gx * tilt_cos + gy * tilt_sin,
-                (gy * tilt_cos - gx * tilt_sin) / GALAXY_FLATTEN,
-            );
-            let (r, angle) = (u.hypot(v), v.atan2(u));
-            // Two arms winding outwards, and a bright core.
-            let arm = (0.5 + 0.5 * (2.0 * (angle - spin) + 5.5 * r).cos()).powi(3);
-            let arms = arm * (1.0 - r).clamp(0.0, 1.0) * 1.3;
-            let core = (-r * r / 0.025).exp();
-            // Clouds of gas drifting slowly behind it.
-            let haze = 0.5 + 0.5 * (dx * 3.1 + spin * 0.3).sin() * (dy * 2.6 - spin * 0.2).cos();
-            let mut color = mix(space, colors[2], haze * haze * 0.55 * (0.3 + distance));
-            color = mix(color, colors[0], arms * 0.9);
-            color = mix(color, CORE, core * 0.95 + arms * arm * 0.25);
+            let wave = ORB_WAVE_LEVEL - ORB_WAVE_HEIGHT * (ORB_WAVE_TURNS * dx + ORB_WAVE_START + flow).sin();
+            // Below the wave (positive) or above it, in radii.
+            let below = dy - wave;
+            let mut color = if below < 0.0 {
+                mix(ORB_DARK.0, ORB_DARK.1, -below / 0.9)
+            } else {
+                mix(ORB_SILVER.0, ORB_SILVER.1, below / 0.8)
+            };
+            // The line of light along the wave: white, in a glow of its colors from left to right
+            // that also catches the glass at both ends.
+            let across = dx * 0.5 + 0.5;
+            let tint = if across < 0.5 {
+                mix(colors[0], colors[1], across * 2.0)
+            } else {
+                mix(colors[1], colors[2], across * 2.0 - 1.0)
+            };
+            let rim = ((distance - 0.72) / 0.28).clamp(0.0, 1.0).powi(2);
+            let glow = (-(below / ORB_LINE_GLOW).powi(2)).exp();
+            let line = (-(below / ORB_LINE).powi(2)).exp() * (1.0 - 0.45 * dx * dx);
+            color = mix(color, tint, glow * 0.5 + rim * (-(below / 0.45).powi(2)).exp() * 0.75);
+            color = mix(color, 0xff_ff_ff, line * 0.95);
+            // The glass: a faint edge all round, and light reflected low.
+            let reflection = (1.0 - dx.hypot(dy - 0.78) / 0.42).max(0.0).powf(1.5);
+            color = mix(color, 0xff_ff_ff, rim * 0.14 + reflection * 0.55);
             canvas.blend(x, y, color, coverage);
-        });
-        // Stars in the disc, turning with it (the inner ones faster), each twinkling in turn.
-        let star_scale = radius / 23.0;
-        for index in 0..STARS {
-            let seed = index * 4;
-            let reach = hash(seed).sqrt() * 0.95;
-            let angle = hash(seed + 1) * core::f32::consts::TAU + spin * (0.7 - 0.4 * reach);
-            let brightness = 0.3 + 0.7 * hash(seed + 2).powi(2);
-            let (u, v) = (reach * angle.cos(), reach * angle.sin() * GALAXY_FLATTEN);
-            let (dx, dy) = (u * tilt_cos - v * tilt_sin, u * tilt_sin + v * tilt_cos);
-            let distance = dx.hypot(dy);
-            if distance > 0.9 {
-                continue;
-            }
-            let shine = 0.55 + 0.45 * (twinkle * 2.4 + hash(seed + 3) * 9.0).sin();
-            let alpha = brightness * shine * (1.0 - distance * 0.6);
-            let (sx, sy) = (cx + dx * radius, cy + dy * radius);
-            let size = (0.45 + 0.75 * brightness) * star_scale;
-            if brightness > 0.8 {
-                self.circle(sx, sy, size * 2.6, colors[0], alpha * 0.22);
-            }
-            self.circle(sx, sy, size, CORE, alpha);
-        }
-        // The glass over it: a rim catching the galaxy's light, a highlight from the upper left
-        // and a softer one reflected low.
-        self.each_in_sphere(cx, cy, radius, |canvas, x, y, (dx, dy, distance), coverage| {
-            let rim = ((distance - 0.68) / 0.32).clamp(0.0, 1.0).powi(2);
-            let highlight = (1.0 - (dx + 0.36).hypot(dy + 0.44) / 0.42).max(0.0).powf(1.6);
-            let reflection = (1.0 - (dx - 0.12).hypot(dy - 0.74) / 0.34).max(0.0);
-            canvas.blend(x, y, colors[0], (rim * 0.55 + reflection * 0.22) * coverage);
-            canvas.blend(x, y, 0xff_ff_ff, highlight * 0.75 * coverage);
         });
     }
 
@@ -394,8 +373,58 @@ impl Canvas<'_> {
         self.shape(bounds, color, alpha, |px, py| polygon_distance(points, px, py) - grow);
     }
 
+    /// A polygon like [`Self::polygon`], shaded from `top` at its highest point to `bottom` at
+    /// its lowest.
+    pub fn polygon_shaded(&mut self, points: &[(f32, f32)], grow: f32, (top, bottom): (Color, Color), alpha: f32) {
+        if points.len() < 3 {
+            return;
+        }
+        let (mut left, mut high, mut right, mut low) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for (x, y) in points {
+            (left, high, right, low) = (left.min(*x), high.min(*y), right.max(*x), low.max(*y));
+        }
+        let bounds = Rect {
+            x: left - grow,
+            y: high - grow,
+            w: right - left + 2.0 * grow,
+            h: low - high + 2.0 * grow,
+        };
+        self.shade(
+            bounds,
+            alpha,
+            |px, py| polygon_distance(points, px, py) - grow,
+            |py| mix(top, bottom, (py - bounds.y) / bounds.h),
+        );
+    }
+
+    /// A soft light or shadow around a circle: full strength within `radius`, fading out
+    /// smoothly over `spread` pixels beyond it.
+    pub fn glow(&mut self, cx: f32, cy: f32, radius: f32, spread: f32, color: Color, alpha: f32) {
+        let reach = radius + spread;
+        #[expect(clippy::cast_possible_truncation, reason = "screen coordinates")]
+        let (left, top, right, bottom) = (
+            (cx - reach).floor() as i32,
+            (cy - reach).floor() as i32,
+            (cx + reach).ceil() as i32,
+            (cy + reach).ceil() as i32,
+        );
+        for y in top.max(0)..bottom {
+            for x in left.max(0)..right {
+                #[expect(clippy::cast_precision_loss, reason = "screen coordinates")]
+                let distance = (x as f32 + 0.5 - cx).hypot(y as f32 + 0.5 - cy);
+                let near = 1.0 - ((distance - radius) / spread.max(f32::EPSILON)).clamp(0.0, 1.0);
+                self.blend(x, y, color, alpha * near * near * (3.0 - 2.0 * near));
+            }
+        }
+    }
+
     /// Fills where `distance` (negative inside) is below zero, with a one-pixel soft edge.
     fn shape(&mut self, bounds: Rect, color: Color, alpha: f32, distance: impl Fn(f32, f32) -> f32) {
+        self.shade(bounds, alpha, distance, |_| color);
+    }
+
+    /// Like [`Self::shape`], in the color `color` gives for each row (the middle of its pixels).
+    fn shade(&mut self, bounds: Rect, alpha: f32, distance: impl Fn(f32, f32) -> f32, color: impl Fn(f32) -> Color) {
         #[expect(clippy::cast_possible_truncation, reason = "screen coordinates")]
         let (left, top, right, bottom) = (
             bounds.x.floor() as i32 - 1,
@@ -406,10 +435,10 @@ impl Canvas<'_> {
         for y in top.max(0)..bottom {
             for x in left.max(0)..right {
                 #[expect(clippy::cast_precision_loss, reason = "screen coordinates")]
-                let d = distance(x as f32 + 0.5, y as f32 + 0.5);
-                let coverage = (0.5 - d).clamp(0.0, 1.0);
+                let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                let coverage = (0.5 - distance(px, py)).clamp(0.0, 1.0);
                 if coverage > 0.0 {
-                    self.blend(x, y, color, coverage * alpha);
+                    self.blend(x, y, color(py), coverage * alpha);
                 }
             }
         }
@@ -442,17 +471,6 @@ fn polygon_distance(points: &[(f32, f32)], px: f32, py: f32) -> f32 {
         previous = (bx, by);
     }
     if inside { -distance } else { distance }
-}
-
-/// A number from 0 to 1 that looks random but is the same for the same `seed`.
-fn hash(seed: u32) -> f32 {
-    let mut value = seed.wrapping_add(1).wrapping_mul(0x9e37_79b9);
-    value ^= value >> 15;
-    value = value.wrapping_mul(0x85eb_ca6b);
-    value ^= value >> 13;
-    #[expect(clippy::cast_precision_loss, reason = "16 bits")]
-    let fraction = (value & 0xffff) as f32 / 65535.0;
-    fraction
 }
 
 /// The color `t` of the way from `a` to `b`.

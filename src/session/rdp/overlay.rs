@@ -54,15 +54,26 @@ const HOVER_GLOW_LAYERS: u8 = 7;
 /// (rounding its corners) inside a white edge `ARROW_EDGE` wide.
 const ARROW: [(f32, f32); 7] = [
     (0.0, 0.0),
-    (0.0, 12.2),
-    (3.1, 9.4),
-    (5.2, 14.0),
-    (7.1, 13.2),
-    (5.1, 8.7),
-    (9.0, 8.7),
+    (0.0, 16.0),
+    (3.9, 12.5),
+    (6.7, 18.7),
+    (9.3, 17.5),
+    (6.6, 11.5),
+    (11.8, 11.5),
 ];
-const ARROW_ROUND: f32 = 0.6;
-const ARROW_EDGE: f32 = 1.1;
+/// The arrow's color, and its tag's and ripple's: the system indigo, which stands out on light
+/// and dark screens alike and is not taken for the person's black pointer.
+const ARROW_COLOR: Color = 0x5e_5c_e6;
+const ARROW_ROUND: f32 = 0.7;
+const ARROW_EDGE: f32 = 1.25;
+/// The arrow and its tag are their color lightened at the top and darkened at the bottom by
+/// these shares, which gives them some depth.
+const ARROW_LIGHTEN: f32 = 0.3;
+const ARROW_DARKEN: f32 = 0.14;
+/// The shadow under the arrow: faint layers, each this much wider (points) than the last.
+const ARROW_SHADOW_LAYERS: u8 = 10;
+const ARROW_SHADOW_STEP: f32 = 0.5;
+const ARROW_SHADOW_ALPHA: f32 = 0.03;
 /// From the spot pointed at to the spine's first corner, so that the tip of the white edge is
 /// on the spot: the edge's reach along the tip's bisector.
 const ARROW_TIP: (f32, f32) = (
@@ -988,8 +999,9 @@ impl Overlay {
         );
     }
 
-    /// The character: a glass marble with a galaxy inside, in the state's colors, that turns
-    /// while it works; under the pointer it rises and glows, and its galaxy turns into view.
+    /// The character: a glass orb, graphite over silver, with a wave of light in the state's
+    /// colors across it that flows while it works; under the pointer it rises and glows, and
+    /// its wave flows.
     fn paint_avatar(&self, canvas: &mut Canvas<'_>, rect: Rect) {
         let s = self.scale;
         let theme = self.theme();
@@ -1011,26 +1023,24 @@ impl Overlay {
             let reach = f32::from(layer) * 1.4 * lift * s;
             canvas.circle(cx, cy, r + reach, colors[0], 0.045 * lift);
         }
-        canvas.circle(
-            cx,
-            cy,
-            r + (3.0 + 2.0 * breath) * s,
-            colors[1],
-            0.14 + 0.12 * breath,
-        );
-        canvas.circle(cx, cy + (3.0 + 1.5 * lift) * s, r, BLACK, 0.18 + 0.04 * lift);
-        canvas.cosmos(cx, cy, r, colors, self.spin, self.time);
+        canvas.glow(cx, cy, r - 1.0 * s, (7.0 + 3.0 * breath) * s, colors[0], 0.3 + 0.2 * breath);
+        canvas.glow(cx, cy + (2.5 + 1.5 * lift) * s, r - 4.0 * s, 10.0 * s, BLACK, 0.4 + 0.06 * lift);
+        canvas.orb(cx, cy, r, colors, self.spin);
         canvas.ring(cx, cy, r - 0.5 * s, 1.0 * s, WHITE, 0.3 + 0.15 * lift);
-        // What it is doing, in the middle; the sparkle breathes while the model thinks, and it
-        // all steps back under the pointer to show the galaxy.
-        let (glyph, glyph_alpha) = match self.state {
-            State::Idle => (Glyph::Sparkles, 0.95),
-            State::Thinking => (Glyph::Sparkles, 0.7 + 0.3 * (self.time * 4.0).sin()),
-            State::Acting => (Glyph::Pointer, 0.95),
-            State::Approval => (Glyph::Check, 0.95),
-            State::TakenOver => (Glyph::Hand, 0.95),
+        // What it is doing, in the middle, stepping back under the pointer to show the wave;
+        // waiting and thinking show the wave alone.
+        let glyph = match self.state {
+            State::Idle | State::Thinking => None,
+            State::Acting => Some(Glyph::Pointer),
+            State::Approval => Some(Glyph::Check),
+            State::TakenOver => Some(Glyph::Hand),
         };
-        canvas.icon(glyph, cx, cy, r * 0.85, WHITE, glyph_alpha * (1.0 - 0.8 * lift));
+        if let Some(glyph) = glyph {
+            // A shadow under it: half of it lies on the orb's silver.
+            let alpha = 1.0 - 0.8 * lift;
+            canvas.icon(glyph, cx, cy + 1.0 * s, r * 0.85, BLACK, 0.45 * alpha);
+            canvas.icon(glyph, cx, cy, r * 0.85, WHITE, 0.95 * alpha);
+        }
         let (dot_x, dot_y) = (rect.x + rect.w - 8.0 * s, rect.y + 8.0 * s);
         // Something unread; an approval needs no dot, as it opens the bubble and the character
         // already turns orange.
@@ -1078,7 +1088,7 @@ impl Overlay {
     /// for the person's; `ripple` (0 to 1) spreads a ring from the tip after a click.
     fn paint_pointer(&self, canvas: &mut Canvas<'_>, (x, y): (f32, f32), ripple: Option<f32>) {
         let s = self.scale;
-        let color = state_color(State::Acting);
+        let color = ARROW_COLOR;
         if let Some(ripple) = ripple {
             let eased = 1.0 - (1.0 - ripple).powi(2);
             canvas.circle(x, y, (4.0 + 20.0 * eased) * s, color, 0.22 * (1.0 - ripple));
@@ -1088,18 +1098,19 @@ impl Overlay {
             ARROW.map(|(ax, ay)| (x + (ax + ARROW_TIP.0 + dx) * s, y + (ay + ARROW_TIP.1 + dy) * s))
         };
         // A soft shadow a little below: faint layers, each wider than the last.
-        for layer in 0..6u8 {
-            let grow = ARROW_ROUND + ARROW_EDGE + 0.3 + f32::from(layer) * 0.6;
-            canvas.polygon(&arrow(0.3, 1.3), grow * s, BLACK, 0.045);
+        for layer in 0..ARROW_SHADOW_LAYERS {
+            let grow = ARROW_ROUND + ARROW_EDGE + f32::from(layer) * ARROW_SHADOW_STEP;
+            canvas.polygon(&arrow(0.2, 1.6), grow * s, BLACK, ARROW_SHADOW_ALPHA);
         }
+        let shades = (mix(color, WHITE, ARROW_LIGHTEN), mix(color, BLACK, ARROW_DARKEN));
         canvas.polygon(&arrow(0.0, 0.0), (ARROW_ROUND + ARROW_EDGE) * s, WHITE, 1.0);
-        canvas.polygon(&arrow(0.0, 0.0), ARROW_ROUND * s, color, 1.0);
+        canvas.polygon_shaded(&arrow(0.0, 0.0), ARROW_ROUND * s, shades, 1.0);
         let Some(text) = &self.text else { return };
-        let size = 8.0 * s;
+        let size = 7.5 * s;
         let tag = Rect {
-            x: x + 10.0 * s,
-            y: y + 13.0 * s,
-            w: text.width("AI", size) + 8.0 * s,
+            x: x + 13.0 * s,
+            y: y + 18.0 * s,
+            w: text.width("AI", size) + 9.0 * s,
             h: 12.0 * s,
         };
         let edge = Rect {
@@ -1112,10 +1123,12 @@ impl Overlay {
             y: edge.y + 1.0 * s,
             ..edge
         };
-        canvas.soft_shadow(below, below.h / 2.0, 0.6 * s, 6, 0.045);
+        canvas.soft_shadow(below, below.h / 2.0, ARROW_SHADOW_STEP * s, ARROW_SHADOW_LAYERS, ARROW_SHADOW_ALPHA);
         canvas.round_rect(edge, edge.h / 2.0, WHITE, 1.0);
-        canvas.round_rect(tag, tag.h / 2.0, color, 1.0);
-        text.draw(canvas, tag.x + 4.0 * s, tag.y + (tag.h - text.line_height(size)) / 2.0, "AI", size, WHITE);
+        let r = tag.h / 2.0;
+        let pill = [(tag.x + r, tag.y + r), (tag.x + tag.w - r, tag.y + r), (tag.x + tag.w - r, tag.y + r + 0.01)];
+        canvas.polygon_shaded(&pill, r, shades, 1.0);
+        text.draw(canvas, tag.x + 4.5 * s, tag.y + (tag.h - text.line_height(size)) / 2.0, "AI", size, WHITE);
     }
 
     /// "AI 조작 중" in a dark glass capsule at the top of the window, with a stop button.
@@ -1236,12 +1249,12 @@ fn controls(state: State, typing: bool) -> (&'static [(&'static str, Hit)], Stri
     (buttons, format!("{first} · Esc {escape}"))
 }
 
-/// The character's colors in a state (its galaxy's arms, depths and haze), and how fast the
-/// galaxy turns on its own, in radians a second.
+/// The colors of the character's wave of light in a state, from left to right, and how fast it
+/// flows on its own, in radians a second. Waiting and thinking are Siri's blue, white and orange.
 fn palette(state: State) -> ([Color; 3], f32) {
     match state {
-        State::Idle => ([0x5a_c8_fa, 0x00_7a_ff, 0x5e_5c_e6], 0.0),
-        State::Thinking => ([0xbf_5a_f2, 0x5e_5c_e6, 0xff_37_5f], 2.6),
+        State::Idle => ([0x3d_9b_ff, 0xff_ff_ff, 0xff_8f_3a], 0.0),
+        State::Thinking => ([0x3d_9b_ff, 0xff_ff_ff, 0xff_8f_3a], 2.6),
         State::Acting => ([0x30_d1_58, 0x64_d2_ff, 0x00_c7_be], 1.8),
         State::Approval => ([0xff_9f_0a, 0xff_d6_0a, 0xff_37_5f], 0.0),
         State::TakenOver => ([0x8e_8e_93, 0xae_ae_b2, 0x63_63_66], 0.0),
@@ -1288,7 +1301,9 @@ mod tests {
         let Some(dir) = std::env::var_os("HOPDESK_SHOTS") else {
             return;
         };
-        let (width, height) = (1280usize, 800usize);
+        // `HOPDESK_SHOT_SCALE=2` draws them as on a Retina display.
+        let scale: usize = std::env::var("HOPDESK_SHOT_SCALE").ok().and_then(|scale| scale.parse().ok()).unwrap_or(1);
+        let (width, height) = (1280 * scale, 800 * scale);
         // Name, state, dark appearance, dark screen behind, and whether anything was said and typed.
         let scenes: [(&str, State, bool, bool, bool); 10] = [
             ("o1-approval", State::Approval, false, false, true),
@@ -1307,6 +1322,7 @@ mod tests {
         for (name, state, dark, dark_screen, talked) in scenes {
             let mut overlay = Overlay::new(Text::load(), "api.anthropic.com");
             overlay.set_dark(dark);
+            overlay.set_scale(scale as f32);
             overlay.set_session((1920, 1080));
             overlay.toggle();
             if talked || state != State::Idle {
@@ -1438,7 +1454,7 @@ mod tests {
         overlay.paint(&mut pixels, 1280, 800);
         let at = |x: usize, y: usize| pixels[y * 1280 + x];
         assert_ne!(at(600, 400), 0, "the tip covers the pixel it points at");
-        assert_eq!(at(603, 410), state_color(State::Acting), "the arrow body below the tip");
+        assert!(![0, WHITE].contains(&at(603, 410)), "the arrow body, in its color, below the tip");
         assert_eq!(at(597, 397), 0, "nothing above and left of the tip");
     }
 
