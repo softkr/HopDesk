@@ -185,10 +185,14 @@ impl ApplicationHandler<SessionEvent> for SessionWindow {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, window_id: WindowId, event: WindowEvent) {
-        if let Some(assistant) = &mut self.assistant
-            && assistant.window_event(&self.app, &event)
-        {
-            return;
+        if let Some(assistant) = &mut self.assistant {
+            let consumed = assistant.window_event(&self.app, &event);
+            if let Some(moved) = assistant.released_move() {
+                self.app.window_event(event_loop, window_id, moved);
+            }
+            if consumed {
+                return;
+            }
         }
         self.app.window_event(event_loop, window_id, event);
     }

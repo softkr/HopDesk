@@ -73,6 +73,18 @@ pub(super) struct Assistant {
     ime_active: bool,
     /// Wheel movement over the bubble not yet amounting to a line.
     wheel: f32,
+    /// The person's last pointer move over the session, kept from it while the AI has the
+    /// pointer; sent before their next press or wheel turn there, so it lands where they are.
+    held_move: Option<WindowEvent>,
+    /// `held_move` is due now, ahead of the event being handled.
+    release_move: bool,
+}
+
+/// While the AI works, or waits to go on, the remote pointer is where it put it: the person's
+/// mere pointer moves would drag it away (the session has a single pointer), and a click the AI
+/// gives no position would then land where the person's mouse is.
+fn holds_pointer(state: State) -> bool {
+    matches!(state, State::Thinking | State::Acting | State::Approval)
 }
 
 /// Starts the assistant when it is turned on in the settings and an API key is stored; `None`
@@ -173,6 +185,8 @@ pub(super) fn start(
         drag: None,
         ime_active: false,
         wheel: 0.0,
+        held_move: None,
+        release_move: false,
     };
     Some((assistant, painter))
 }
@@ -187,7 +201,19 @@ impl Assistant {
                 let cursor = (position.x as f32, position.y as f32);
                 self.cursor = cursor;
                 self.hover(app);
-                self.drag_to(cursor)
+                if self.drag_to(cursor) {
+                    true
+                } else if self.overlay.borrow().hit(cursor.0, cursor.1).is_some() {
+                    // Over the assistant: the session underneath does not see the pointer.
+                    // Nothing changed on screen (`hover` redraws for the character).
+                    return true;
+                } else if holds_pointer(self.overlay.borrow().state()) {
+                    self.held_move = Some(event.clone());
+                    return true;
+                } else {
+                    self.held_move = None;
+                    false
+                }
             }
             WindowEvent::CursorLeft { .. } => {
                 self.cursor = (f32::NEG_INFINITY, f32::NEG_INFINITY);
@@ -213,6 +239,7 @@ impl Assistant {
                         self.set_focus(app, false);
                     }
                     self.person_acted();
+                    self.release_move = true;
                     false
                 }
             }
@@ -238,6 +265,7 @@ impl Assistant {
             }
             | WindowEvent::MouseWheel { .. } => {
                 self.person_acted();
+                self.release_move = true;
                 false
             }
             WindowEvent::KeyboardInput { event, .. } if focused => {
@@ -283,6 +311,15 @@ impl Assistant {
             redraw(app);
         }
         consumed
+    }
+
+    /// The person's held pointer move, when it must reach the session before the event just
+    /// handled.
+    pub(super) fn released_move(&mut self) -> Option<WindowEvent> {
+        if !core::mem::take(&mut self.release_move) {
+            return None;
+        }
+        self.held_move.take()
     }
 
     /// Scrolls the conversation in the bubble: up shows older lines.
@@ -560,6 +597,16 @@ impl Remote for RdpRemote {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_ai_keeps_the_pointer_while_it_works_or_waits_to_go_on() {
+        for state in [State::Thinking, State::Acting, State::Approval] {
+            assert!(holds_pointer(state), "{state:?}");
+        }
+        for state in [State::Idle, State::TakenOver] {
+            assert!(!holds_pointer(state), "{state:?}");
+        }
+    }
 
     #[test]
     fn redraws_follow_the_display_between_60_and_120_a_second() {
