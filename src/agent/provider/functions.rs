@@ -99,6 +99,25 @@ pub(super) fn functions(coordinates: Coordinates) -> Vec<Function> {
             description: "Waits, e.g. for a window to open.".into(),
             parameters: object(json!({ "duration": { "type": "number", "description": "Seconds, at most 300" } }), &["duration"]),
         },
+        Function {
+            name: "zoom",
+            description: "Shows an area of the screen enlarged, at up to its full resolution, to read small text or \
+                          find a small target. It only looks: positions in other actions stay positions on the \
+                          whole screenshot, not on this view."
+                .into(),
+            parameters: object(
+                json!({
+                    "region": {
+                        "type": "array",
+                        "items": { "type": "number" },
+                        "minItems": 4,
+                        "maxItems": 4,
+                        "description": format!("The area as [x0, y0, x1, y1], top left corner then bottom right, in {unit}"),
+                    },
+                }),
+                &["region"],
+            ),
+        },
     ]
 }
 
@@ -211,6 +230,7 @@ mod tests {
             ("type", json!({ "text": "hi" })),
             ("key", json!({ "text": "ctrl+s" })),
             ("wait", json!({ "duration": 1 })),
+            ("zoom", json!({ "region": [10, 10, 60, 40] })),
         ];
         let declared: Vec<&str> = functions(Coordinates::Pixels).iter().map(|f| f.name).collect();
         assert_eq!(declared.len(), inputs.len());
