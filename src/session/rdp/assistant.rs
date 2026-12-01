@@ -24,8 +24,17 @@ use crate::agent::action::{Action, Point};
 use crate::agent::capture::Pixels;
 use crate::agent::{self, Command, Event, Options, Remote, State, provider};
 
-/// Time between redraws while the overlay moves on its own: 60 frames a second.
-const ANIMATION_FRAME: Duration = Duration::from_micros(16_667);
+/// Redraws a second while the overlay moves on its own: as many as the display shows, within
+/// these limits (60 when the display does not say).
+const MIN_FRAME_RATE: u32 = 60;
+const MAX_FRAME_RATE: u32 = 120;
+
+/// Time between redraws on a display refreshing `millihertz` times in 1000 seconds, in
+/// microseconds.
+fn frame_micros(millihertz: Option<u32>) -> u64 {
+    let rate = millihertz.map_or(MIN_FRAME_RATE, |millihertz| (millihertz + 500) / 1000);
+    1_000_000 / u64::from(rate.clamp(MIN_FRAME_RATE, MAX_FRAME_RATE))
+}
 /// Bubble lines per wheel notch, and trackpad points per line.
 const LINES_PER_NOTCH: f32 = 3.0;
 const PIXELS_PER_LINE: f32 = 20.0;
@@ -49,6 +58,8 @@ pub(super) struct Assistant {
     taken_over: Arc<AtomicBool>,
     /// Set while the overlay moves on its own.
     animating: Arc<AtomicBool>,
+    /// Microseconds between those redraws, by the refresh rate of the window's display.
+    frame_time: Arc<AtomicU64>,
     /// Screen updates received, for the agent to see when the screen settles.
     frames: Arc<AtomicU64>,
     /// Last pointer position over the window, in physical pixels.
@@ -112,13 +123,15 @@ pub(super) fn start(
     };
     // While the overlay moves on its own (thinking, acting), the window is redrawn in step.
     let animating = Arc::new(AtomicBool::new(false));
+    let frame_time = Arc::new(AtomicU64::new(frame_micros(None)));
     {
-        let (animating, proxy) = (Arc::clone(&animating), proxy.clone());
+        let (animating, frame_time, proxy) = (Arc::clone(&animating), Arc::clone(&frame_time), proxy.clone());
         runtime.spawn(async move {
-            let mut frames = tokio::time::interval(ANIMATION_FRAME);
-            frames.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut next = tokio::time::Instant::now();
             loop {
-                frames.tick().await;
+                // The display may change while the session runs; a late frame is not made up for.
+                next = (next + Duration::from_micros(frame_time.load(Ordering::Relaxed))).max(tokio::time::Instant::now());
+                tokio::time::sleep_until(next).await;
                 if animating.load(Ordering::Relaxed)
                     && proxy.send_event(SessionEvent::Tick).is_err()
                 {
@@ -153,6 +166,7 @@ pub(super) fn start(
         commands,
         taken_over,
         animating,
+        frame_time,
         frames,
         cursor: (0.0, 0.0),
         swallow_release: false,
@@ -323,6 +337,8 @@ impl Assistant {
             #[expect(clippy::cast_possible_truncation, reason = "a display scale")]
             overlay.set_scale(window.scale_factor() as f32);
             overlay.set_dark(window.theme() == Some(winit::window::Theme::Dark));
+            let refresh = window.current_monitor().and_then(|monitor| monitor.refresh_rate_millihertz());
+            self.frame_time.store(frame_micros(refresh), Ordering::Relaxed);
         }
     }
 
@@ -540,3 +556,19 @@ impl Remote for RdpRemote {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redraws_follow_the_display_between_60_and_120_a_second() {
+        assert_eq!(frame_micros(Some(120_000)), 8_333);
+        assert_eq!(frame_micros(Some(59_940)), 16_666);
+        assert_eq!(frame_micros(Some(100_000)), 10_000);
+        // Faster displays are not followed further, slower ones still get 60.
+        assert_eq!(frame_micros(Some(240_000)), 8_333);
+        assert_eq!(frame_micros(Some(30_000)), 16_666);
+        assert_eq!(frame_micros(None), 16_666);
+    }
+}
