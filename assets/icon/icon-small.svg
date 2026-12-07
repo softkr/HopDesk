@@ -1,11 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
-<defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3FA2FF"/><stop offset="0.45" stop-color="#2563EB"/><stop offset="1" stop-color="#1E3A9F"/></linearGradient><linearGradient id="sc" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4FA3FF"/><stop offset="1" stop-color="#1D4ED8"/></linearGradient></defs>
-
-<rect width="64" height="64" rx="14.5" fill="url(#bg)"/>
-<rect x="10" y="13" width="44" height="30" rx="5" fill="#FFFFFF"/>
-<rect x="14" y="17" width="36" height="22" rx="2.5" fill="url(#sc)"/>
-<path d="M28 43 H36 L37.5 49 H26.5 Z" fill="#FFFFFF"/>
-<rect x="21" y="48" width="22" height="5" rx="2.5" fill="#FFFFFF"/>
-<g transform="translate(28 20.5) scale(0.105)"><path d="M0 0 L0 150 L36 116 L62 176 L92 163 L66 104 L116 104 Z" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="16" stroke-linejoin="round"/></g>
-
+<!-- The mark of icon.svg with heavier strokes, for 32 px and below. -->
+<rect width="64" height="64" rx="14.5" fill="#0071E3"/>
+<circle cx="14" cy="41.500" r="4.800" fill="#FFFFFF"/>
+<path d="M14 41.500 C16.500 14.500 35 12 41.800 25" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round"/>
+<rect x="28" y="29.500" width="25.500" height="16.500" rx="4" fill="#FFFFFF"/>
+<path d="M35.500 51.500 H46" fill="none" stroke="#FFFFFF" stroke-width="4" stroke-linecap="round"/>
 </svg>
