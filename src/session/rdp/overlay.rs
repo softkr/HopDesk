@@ -1,5 +1,5 @@
-//! The assistant over the session: a round button, its speech bubble and a message box in the
-//! window's bottom right corner, plus markers where the AI points (docs/ai-computer-use-plan.md
+//! The assistant over the session: a round button and beside it one card, the conversation with
+//! the message box at its foot, in the window's bottom right corner, plus markers where the AI points (docs/ai-computer-use-plan.md
 //! §4). It is drawn on the local window only; the session and the model never see it.
 
 use std::collections::VecDeque;
@@ -21,7 +21,9 @@ const PANEL_WIDTH: f32 = 380.0;
 const PADDING: f32 = 14.0;
 const FONT: f32 = 14.0;
 const SMALL_FONT: f32 = 12.0;
-const INPUT_HEIGHT: f32 = 40.0;
+const INPUT_HEIGHT: f32 = 44.0;
+/// From the card's edge to the message field inside it.
+const FIELD_INSET: f32 = 6.0;
 const BUTTON_HEIGHT: f32 = 30.0;
 /// Corner radius of the glass panel, of a message bubble and of a button.
 const RADIUS: f32 = 14.0;
@@ -241,7 +243,7 @@ impl Overlay {
             max_scroll: 0,
             state: State::Idle,
             greeting: format!(
-                "할 일을 아래에 적어 주세요. 화면은 {endpoint}로 전송되고, 동작은 실행하기 전에 먼저 보여 드립니다."
+                "화면은 {endpoint}로 전송되고, 동작은 실행하기 전에 먼저 보여 드립니다."
             ),
             messages: VecDeque::new(),
             proposal: Vec::new(),
@@ -543,8 +545,8 @@ impl Overlay {
                 .flat_map(|row| row[fade_left..fade_right].iter().copied())
                 .collect()
         });
-        self.paint_input(&mut canvas, input);
         self.paint_panel(&mut canvas, x, input, panel_width);
+        self.paint_input(&mut canvas, input);
         if let Some(before) = before {
             let columns = fade_right - fade_left;
             for (row, saved) in canvas
@@ -563,7 +565,8 @@ impl Overlay {
         }
     }
 
-    /// The conversation above the message box, or below it when there is no room above.
+    /// The card: the conversation above the message box, or below it when there is no room above,
+    /// and the message box's row, on one glass surface.
     fn paint_panel(&mut self, canvas: &mut Canvas<'_>, x: f32, input: Rect, width: f32) {
         /// A line of the conversation; `message` tells the lines of one message apart.
         struct Line {
@@ -579,7 +582,7 @@ impl Overlay {
         let small_line = text.line_height(SMALL_FONT * s);
         let pad = BUBBLE_PAD * s;
 
-        // The person's messages sit in bubbles on the right, the AI's as plain text on the left,
+        // The person's messages sit in quiet bubbles on the right, the AI's as plain text on the left,
         // with an empty line between messages.
         let mut lines: Vec<Line> = Vec::new();
         for (index, (who, message)) in self.conversation().into_iter().enumerate() {
@@ -614,12 +617,12 @@ impl Overlay {
         }
         // The first button is the default one, drawn rightmost.
         let (buttons, hint) = controls(self.state, !self.input_is_empty());
-        let header = small_line + 18.0 * s;
+        let header = small_line + 14.0 * s;
         #[expect(clippy::cast_precision_loss, reason = "a few lines")]
         let proposal_height = if proposal.is_empty() {
             0.0
         } else {
-            small_line + 10.0 * s + proposal.len() as f32 * line + 6.0 * s
+            small_line + 10.0 * s + proposal.len() as f32 * line + 14.0 * s
         };
         let buttons_height = if buttons.is_empty() {
             0.0
@@ -630,7 +633,7 @@ impl Overlay {
 
         // As many lines as fit above or below the message box, then scrolled with the wheel.
         let window_height = self.window.map_or(f32::MAX, |(_, h)| h * s);
-        let room = (input.y - GAP * s - EDGE * s).max(window_height - (input.y + input.h + GAP * s) - EDGE * s);
+        let room = (input.y - EDGE * s).max(window_height - (input.y + input.h) - EDGE * s);
         // Room for the two "more" hints too.
         #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a few lines")]
         let fit = (((room - fixed - 2.0 * small_line) / line).floor().max(0.0) as usize).clamp(MIN_LINES, MAX_LINES);
@@ -645,28 +648,26 @@ impl Overlay {
         #[expect(clippy::cast_precision_loss, reason = "a few lines")]
         let body = lines.len() as f32 * line + f32::from(u8::from(older) + u8::from(newer)) * small_line;
         let height = fixed + body;
-        let above = input.y - GAP * s - height;
+        let above = input.y - height;
         let rect = Rect {
             x,
-            y: if above >= EDGE * s { above } else { input.y + input.h + GAP * s },
+            y: if above >= EDGE * s { above } else { input.y + input.h },
             w: width,
             h: height,
         };
-        self.paint_glass(canvas, rect, RADIUS * s);
-        self.hits.push((rect, Hit::Panel));
+        let card = Rect {
+            x,
+            y: rect.y.min(input.y),
+            w: width,
+            h: height + input.h,
+        };
+        self.paint_glass(canvas, card, RADIUS * s);
+        self.hits.push((card, Hit::Panel));
 
-        // Header: the name, and the state with its dot on the right.
+        // Header: what the AI is doing now, after its dot. No name: the card is the assistant.
         let left = rect.x + PADDING * s;
         let right = rect.x + rect.w - PADDING * s;
         let mut y = rect.y + 10.0 * s;
-        text.draw(
-            canvas,
-            left,
-            y,
-            "HopDesk AI",
-            SMALL_FONT * s,
-            theme.label,
-        );
         let mut state = state_label(self.state).to_owned();
         if self.state == State::Thinking {
             // Dots that come and go while the model works.
@@ -678,29 +679,15 @@ impl Overlay {
             let dots = (self.time * 2.5) as usize % 4;
             state.push_str(&"·".repeat(dots));
         }
-        let state_width =
-            text.width(state_label(self.state), SMALL_FONT * s) + text.width("···", SMALL_FONT * s);
-        let state_x = right - state_width;
         canvas.circle(
-            state_x - 8.0 * s,
+            left + 3.5 * s,
             y + small_line / 2.0 - 1.0 * s,
             3.5 * s,
             state_color(self.state),
             1.0,
         );
-        text.draw(canvas, state_x, y, &state, SMALL_FONT * s, theme.secondary);
-        y += small_line + 8.0 * s;
-        let hairline = |canvas: &mut Canvas<'_>, y: f32| {
-            let rule = Rect {
-                x: rect.x,
-                y,
-                w: rect.w,
-                h: 1.0_f32.max(0.5 * s),
-            };
-            canvas.round_rect(rule, 0.0, theme.label, theme.hairline);
-        };
-        hairline(canvas, y);
-        y += 10.0 * s;
+        text.draw(canvas, left + 13.0 * s, y, &state, SMALL_FONT * s, theme.secondary);
+        y += small_line + 14.0 * s;
 
         if older {
             text.draw(
@@ -734,7 +721,7 @@ impl Overlay {
                     w: widest + 2.0 * pad,
                     h: count * line + 7.0 * s,
                 };
-                canvas.round_rect(bubble, BUBBLE_RADIUS * s, theme.accent, 1.0);
+                canvas.round_rect(bubble, BUBBLE_RADIUS * s, theme.label, theme.fill + 0.04);
                 for (row, l) in lines[index..end].iter().enumerate() {
                     #[expect(clippy::cast_precision_loss, reason = "a few lines")]
                     text.draw(
@@ -743,7 +730,7 @@ impl Overlay {
                         top + row as f32 * line,
                         &l.text,
                         FONT * s,
-                        WHITE,
+                        theme.label,
                     );
                 }
             } else {
@@ -782,19 +769,28 @@ impl Overlay {
             y += small_line;
         }
         if !proposal.is_empty() {
-            y += 6.0 * s;
+            y += 10.0 * s;
+            // The steps waiting for an answer, set apart as one block.
+            #[expect(clippy::cast_precision_loss, reason = "a few lines")]
+            let block = Rect {
+                x: left - 6.0 * s,
+                y: y - 6.0 * s,
+                w: right - left + 12.0 * s,
+                h: small_line + 4.0 * s + proposal.len() as f32 * line + 10.0 * s,
+            };
+            canvas.round_rect(block, BUTTON_RADIUS * s, theme.label, theme.fill);
             text.draw(
                 canvas,
                 left,
                 y,
                 "실행할 동작",
                 SMALL_FONT * s,
-                theme.orange,
+                theme.secondary,
             );
             y += small_line + 4.0 * s;
             for (first, placed, line_text) in &proposal {
                 if let Some(index) = first {
-                    // Orange where it acts at a place marked on the session; grey otherwise.
+                    // The accent where it acts at a place marked on the session; grey otherwise.
                     let (fill, ink) = if *placed {
                         ((MARKER, 1.0), WHITE)
                     } else {
@@ -853,29 +849,39 @@ impl Overlay {
         }
     }
 
-    /// The message box: a glass capsule with a send button once something is typed.
+    /// The message box: a field at the foot of the card (which `paint_panel` has drawn), with a
+    /// send button once something is typed.
     fn paint_input(&mut self, canvas: &mut Canvas<'_>, rect: Rect) {
         let s = self.scale;
         let theme = self.theme();
-        self.paint_glass(canvas, rect, rect.h / 2.0);
+        let field = Rect {
+            x: rect.x + FIELD_INSET * s,
+            y: rect.y + FIELD_INSET * s,
+            w: rect.w - 2.0 * FIELD_INSET * s,
+            h: rect.h - 2.0 * FIELD_INSET * s,
+        };
+        // Concentric with the card's corner.
+        let radius = (RADIUS - FIELD_INSET) * s;
+        canvas.round_rect(field, radius, theme.label, theme.fill);
         self.hits.push((rect, Hit::Input));
         if self.focused {
-            canvas.round_rect_stroke(rect, rect.h / 2.0, 2.0 * s, theme.accent, 0.75);
+            canvas.round_rect_stroke(field, radius, 1.5 * s, theme.accent, 0.9);
         }
         let Some(text) = &self.text else { return };
         let size = FONT * s;
         let y = rect.y + (rect.h - text.line_height(size)) / 2.0 + 2.0 * s;
         let x = rect.x + 16.0 * s;
+        let inset = (FIELD_INSET + 4.0) * s;
         let send = Rect {
-            x: rect.x + rect.w - rect.h + 5.0 * s,
-            y: rect.y + 5.0 * s,
-            w: rect.h - 10.0 * s,
-            h: rect.h - 10.0 * s,
+            x: rect.x + rect.w - rect.h + inset,
+            y: rect.y + inset,
+            w: rect.h - 2.0 * inset,
+            h: rect.h - 2.0 * inset,
         };
         let width = send.x - x - 8.0 * s;
         let empty = self.input.is_empty() && self.preedit.is_empty();
         if empty && !self.focused {
-            text.draw(canvas, x, y, "무엇을 도와드릴까요?", size, theme.secondary);
+            text.draw(canvas, x, y, "할 일을 적어 주세요", size, theme.secondary);
             return;
         }
         // The end of what is typed stays in view.
@@ -924,7 +930,7 @@ impl Overlay {
                 Glyph::ArrowUp,
                 send.x + send.w / 2.0,
                 send.y + send.h / 2.0,
-                18.0 * s,
+                15.0 * s,
                 WHITE,
                 1.0,
             );
@@ -1385,11 +1391,11 @@ mod tests {
         let avatar = hit_kinds(&overlay).into_iter().find(|(_, hit)| *hit == Hit::Avatar).unwrap().0;
         assert_eq!((avatar.x, avatar.y), (EDGE, EDGE));
         if overlay.text.is_some() {
-            // Near the top left, the message box opens to the right and the bubble below it.
+            // Near the top left, the card opens to the right, the conversation below the message box.
             let input = hit_kinds(&overlay).into_iter().find(|(_, hit)| *hit == Hit::Input).unwrap().0;
             let panel = hit_kinds(&overlay).into_iter().find(|(_, hit)| *hit == Hit::Panel).unwrap().0;
             assert!(input.x > avatar.x + avatar.w);
-            assert!(panel.y > input.y);
+            assert!((panel.y - input.y).abs() < 0.5 && panel.y + panel.h > input.y + input.h);
         }
     }
 
