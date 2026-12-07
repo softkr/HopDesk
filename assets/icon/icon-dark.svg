@@ -1,9 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
 <defs><filter id="bodyshadow" x="-10%" y="-10%" width="120%" height="125%"><feGaussianBlur in="SourceAlpha" stdDeviation="12"/><feOffset dy="10"/><feComponentTransfer><feFuncA type="linear" slope="0.30"/></feComponentTransfer><feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>
 <rect width="1024" height="1024" rx="228" fill="#1C1C1E"/>
-<!-- The hop: a jump from this device (the dot) that lands on the remote screen. -->
-<circle cx="222" cy="664" r="62" fill="#FFFFFF"/>
-<path d="M222 664 C262 236 560 196 668 404" fill="none" stroke="#FFFFFF" stroke-width="60" stroke-linecap="round"/>
-<rect x="452" y="476" width="400" height="260" rx="56" fill="#0A84FF"/>
-<path d="M568 808 H736" fill="none" stroke="#FFFFFF" stroke-width="56" stroke-linecap="round"/>
+<!-- A remote screen, and on it the pointer that hopped over from this device (the dot). -->
+<rect x="164" y="232" width="696" height="452" rx="68" fill="#0A84FF"/>
+<path d="M512 684 V792 M380 800 H644" fill="none" stroke="#0A84FF" stroke-width="60" stroke-linecap="round"/>
+<circle cx="290" cy="572" r="34" fill="#FFFFFF"/>
+<path d="M290 572 C296 408 392 330 494 348" fill="none" stroke="#FFFFFF" stroke-width="34" stroke-linecap="round"/>
+<g transform="translate(548 322) scale(1.62)"><path d="M0 0 L0 150 L36 116 L62 176 L92 163 L66 104 L116 104 Z" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="14" stroke-linejoin="round"/></g>
 </svg>
