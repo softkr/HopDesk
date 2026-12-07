@@ -300,7 +300,7 @@ impl Launcher {
             .show_separator_line(false)
             .frame(egui::Frame::new().inner_margin(Margin { top: 8, ..Margin::ZERO }))
             .show(ui, |ui| {
-                widgets::banner(ui, pal.accent_soft, pal.accent, |ui| {
+                widgets::banner(ui, pal.accent_soft, |ui| {
                     ui.spacing_mut().item_spacing.y = 6.0;
                     ui.label(RichText::new(format!("새 버전 {}", release.version)).bold().color(pal.text));
                     match &state {
@@ -568,9 +568,8 @@ impl Launcher {
         ui.horizontal(|ui| {
             ui.add(egui::Image::new(LOGO).fit_to_exact_size(Vec2::splat(26.0)));
             ui.add_space(2.0);
-            ui.label(RichText::new("HopDesk").size(theme::TITLE_SIZE).bold().color(pal.text));
-            let version = concat!("v", env!("CARGO_PKG_VERSION"));
-            widgets::tag(ui, version, pal.text_weak, pal.surface);
+            ui.label(RichText::new("HopDesk").size(theme::TITLE_SIZE).bold().color(pal.text))
+                .on_hover_text(concat!("버전 ", env!("CARGO_PKG_VERSION")));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if widgets::icon_button(ui, widgets::Icon::Plus, 30.0)
                     .on_hover_text(format!("새 연결  {}", platform::shortcut("N")))
@@ -578,7 +577,7 @@ impl Launcher {
                 {
                     self.navigate(Nav::New);
                 }
-                if widgets::quiet_button(ui, widgets::Icon::Sparkles, "AI", 30.0)
+                if widgets::ghost_button(ui, RichText::new("AI").color(pal.text_weak))
                     .on_hover_text("AI 공동 작업자 설정")
                     .clicked()
                 {
@@ -610,9 +609,7 @@ impl Launcher {
                 ui.label(RichText::new(format!("연결 · {}", self.store.profiles().len())).small().bold().color(pal.text_weak));
                 if open > 0 {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new(format!("{open}개 사용 중")).small().color(pal.success));
-                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
-                        ui.painter().circle_filled(rect.center(), 3.0, pal.success);
+                        ui.label(RichText::new(format!("{open}개 사용 중")).small().color(pal.text_weak));
                     });
                 }
             });
@@ -731,20 +728,14 @@ impl Launcher {
     fn empty_state(&mut self, ui: &mut Ui) {
         let pal = palette(ui);
         let first_run = self.store.profiles().is_empty();
-        ui.add_space((ui.available_height() * 0.28).max(40.0));
+        ui.add_space((ui.available_height() * 0.36).max(40.0));
         ui.vertical_centered(|ui| {
-            widgets::icon_badge(ui, widgets::Icon::Monitor, 72.0);
-            ui.add_space(12.0);
             if first_run {
-                ui.label(RichText::new("첫 연결을 만들어 보세요").size(theme::HEADING_SIZE).bold().color(pal.text));
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new(format!("SSH 점프 호스트나 VPN을 거쳐 원격 PC나 서버에 안전하게 접속합니다.\n비밀번호는 {}에 저장됩니다.", platform::SECRET_STORE))
-                        .line_height(Some(22.0))
-                        .color(pal.text_weak),
-                );
-                ui.add_space(16.0);
-                if widgets::hero_button(ui, widgets::Icon::Plus, "새 연결 만들기", Some(&platform::shortcut("N")), 240.0).clicked() {
+                ui.label(RichText::new("연결이 없습니다").size(theme::TITLE_SIZE).bold().color(pal.text));
+                ui.add_space(2.0);
+                ui.label(RichText::new("원격 PC나 서버를 추가하면 여기에 표시됩니다.").color(pal.text_weak));
+                ui.add_space(12.0);
+                if widgets::hero_button(ui, "새 연결 만들기", Some(&platform::shortcut("N")), 200.0).clicked() {
                     self.navigate(Nav::New);
                 }
             } else {
@@ -980,11 +971,11 @@ fn offer_release(state: &mut UpdateState, release: Release) {
     }
 }
 
-/// One profile in the sidebar: its monogram, the name with the session state right after it, and
-/// the address with the protocol as a small badge. The selected row shows a chevron.
+/// One profile in the sidebar: the icon of its protocol, the name with the session state right
+/// after it, and the address under the name.
 fn list_row(ui: &mut Ui, pal: &Palette, p: &Profile, selected: bool, state: Option<&State>) -> egui::Response {
-    const HEIGHT: f32 = 60.0;
-    const TILE: f32 = 36.0;
+    const HEIGHT: f32 = 52.0;
+    const ICON: f32 = 18.0;
     let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), HEIGHT), Sense::click());
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListBoxOption, true, selected, &p.name));
     let ctx = ui.ctx().clone();
@@ -995,8 +986,13 @@ fn list_row(ui: &mut Ui, pal: &Palette, p: &Profile, selected: bool, state: Opti
         ui.painter().rect_filled(rect, CornerRadius::same(ROW_RADIUS), pal.subtle.gamma_multiply(hover));
     }
 
-    let tile = Rect::from_min_size(Pos2::new(rect.left() + 12.0, rect.center().y - TILE / 2.0), Vec2::splat(TILE));
-    widgets::paint_monogram(ui, tile, &p.name, selected);
+    let icon = match p.protocol {
+        crate::profile::Protocol::Rdp => widgets::Icon::Monitor,
+        crate::profile::Protocol::Ssh => widgets::Icon::Terminal,
+        crate::profile::Protocol::Vnc => widgets::Icon::ScreenShare,
+    };
+    let icon_center = Pos2::new(rect.left() + 12.0 + ICON / 2.0, rect.center().y);
+    widgets::paint_icon(ui, icon, icon_center, ICON, if selected { pal.text } else { pal.text_weak });
 
     // Shape differs per state, so it does not rely on color alone.
     #[derive(Clone, Copy)]
@@ -1019,29 +1015,16 @@ fn list_row(ui: &mut Ui, pal: &Palette, p: &Profile, selected: bool, state: Opti
     let failed = motion::toggle(&ctx, Id::unique(("mark_failed", p.id)), matches!(state, Some(State::Failed(_))), motion::BASE);
 
     const MARK_ROOM: f32 = 22.0;
-    let text_left = tile.right() + 12.0;
-    let text_right = rect.right() - if selected { 30.0 } else { 12.0 };
-    let max_w = (text_right - text_left).max(20.0);
+    let text_left = icon_center.x + ICON / 2.0 + 10.0;
+    let max_w = (rect.right() - 12.0 - text_left).max(20.0);
     let name = single_line(ui, &p.name, FontId::new(14.0, bold_family()), pal.text, max_w - MARK_ROOM);
-    let mono = FontId::monospace(11.5);
-    let protocol = protocol_name(p.protocol);
-    let badge = widgets::tag_size(ui, protocol, &FontId::monospace(10.0));
     let address = format!("{}:{}", p.target.host, p.target.port);
-    let address = single_line(ui, &address, mono, pal.text_weak, max_w - badge.x - 8.0);
-    let total = name.size().y + 5.0 + address.size().y;
+    let address = single_line(ui, &address, FontId::proportional(12.0), pal.text_weak, max_w);
+    let total = name.size().y + 3.0 + address.size().y;
     let top = rect.center().y - total / 2.0;
     let name_size = name.size();
     ui.painter().galley(Pos2::new(text_left, top), name, pal.text);
-    let line2 = top + name_size.y + 5.0;
-    let address_size = address.size();
-    ui.painter().galley(Pos2::new(text_left, line2), address, pal.text_weak);
-    let badge_rect = Rect::from_min_size(Pos2::new(text_left + address_size.x + 8.0, line2 + (address_size.y - badge.y) / 2.0), badge);
-    let (badge_text, badge_fill, badge_stroke) = if selected {
-        (pal.accent, pal.accent_soft, pal.accent.gamma_multiply(0.3))
-    } else {
-        (pal.text_weak, pal.subtle, pal.subtle)
-    };
-    widgets::paint_tag(ui, badge_rect, protocol, FontId::monospace(10.0), badge_text, badge_fill, badge_stroke);
+    ui.painter().galley(Pos2::new(text_left, top + name_size.y + 3.0), address, pal.text_weak);
 
     if let Some((color, label, mark)) = mark {
         let c = Pos2::new(text_left + name_size.x + 11.0, top + name_size.y / 2.0);
@@ -1060,9 +1043,6 @@ fn list_row(ui: &mut Ui, pal: &Palette, p: &Profile, selected: bool, state: Opti
         if ui.rect_contains_pointer(hit) {
             response.clone().on_hover_text(label);
         }
-    }
-    if selected {
-        widgets::paint_icon(ui, widgets::Icon::Chevron, Pos2::new(rect.right() - 16.0, rect.center().y), widgets::ICON_SM, pal.text_weak);
     }
     if response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -1092,15 +1072,14 @@ fn paint_selection(ui: &Ui, pal: &Palette, slot: egui::layers::ShapeIdx, row: Op
     let top = motion::value(ctx, Id::unique("selection_top"), target.top(), motion::movement(motion::BASE));
     if shown > 0.0 {
         let rect = Rect::from_min_size(Pos2::new(target.left(), top), target.size()).translate(origin);
-        let fill = pal.surface.lerp_to_gamma(pal.accent_soft, 0.7).gamma_multiply(shown);
-        let stroke = Stroke::new(1.0, pal.accent.gamma_multiply(0.5 * shown));
-        let shape = egui::epaint::RectShape::new(rect, CornerRadius::same(ROW_RADIUS), fill, stroke, egui::StrokeKind::Inside);
+        let fill = pal.accent_soft.gamma_multiply(shown);
+        let shape = egui::epaint::RectShape::filled(rect, CornerRadius::same(ROW_RADIUS), fill);
         ui.painter().set(slot, shape);
     }
 }
 
 /// Corner radius of sidebar rows and their highlight.
-const ROW_RADIUS: u8 = 10;
+const ROW_RADIUS: u8 = 8;
 
 fn single_line(ui: &Ui, text: &str, font: FontId, color: egui::Color32, max_w: f32) -> std::sync::Arc<egui::Galley> {
     let mut job = egui::text::LayoutJob::single_section(text.to_owned(), egui::TextFormat::simple(font, color));

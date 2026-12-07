@@ -77,11 +77,9 @@ enum Field {
     General,
 }
 
-/// A settings row: an icon tile, a title with an optional caption under it, and a switch on the right.
+/// A settings row: a title with an optional caption under it, and a switch on the right.
 fn switch_row(
     ui: &mut egui::Ui,
-    icon: widgets::Icon,
-    tile: egui::Color32,
     title: &str,
     caption: Option<&str>,
     value: &mut bool,
@@ -93,7 +91,6 @@ fn switch_row(
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
-            widgets::icon_tile(ui, icon, tile, 30.0);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 // A column fills the row's height and starts at its top: pad it to sit in the middle.
@@ -116,9 +113,6 @@ fn switch_row(
         },
     );
 }
-
-/// Orange of the "act without asking" tile, the system orange.
-const ORANGE: egui::Color32 = egui::Color32::from_rgb(0xFF, 0x9F, 0x0A);
 
 impl AiForm {
     pub(super) fn open(store: &ProfileStore) -> Self {
@@ -230,14 +224,10 @@ impl AiForm {
         let modal = egui::Modal::new(Id::unique("ai_settings")).frame(frame).show(ctx, |ui| {
             let pal = palette(ui);
             ui.set_width(460.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 12.0;
-                widgets::icon_tile(ui, widgets::Icon::Sparkles, pal.accent, 40.0);
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 1.0;
-                    ui.label(RichText::new("AI 공동 작업자").size(17.0).bold().color(pal.text));
-                    ui.label(RichText::new("원격 데스크톱 창의 AI와 대화하며 PC를 함께 조작합니다.").small().color(pal.text_weak));
-                });
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.label(RichText::new("AI 공동 작업자").size(17.0).bold().color(pal.text));
+                ui.label(RichText::new("원격 데스크톱 창의 AI와 대화하며 PC를 함께 조작합니다.").small().color(pal.text_weak));
             });
             ui.add_space(14.0);
             // A small window scrolls the settings; the buttons below stay in view.
@@ -248,11 +238,11 @@ impl AiForm {
                     ui,
                     |ui| {
                         ui.set_width(ui.available_width());
-                        switch_row(ui, widgets::Icon::Monitor, pal.accent, "RDP 세션에서 AI 사용", None, &mut self.enabled);
+                        switch_row(ui, "RDP 세션에서 AI 사용", None, &mut self.enabled);
                         ui.add(egui::Separator::default().spacing(0.0));
                         // Acting by itself means nothing while the AI is off.
                         ui.add_enabled_ui(self.enabled, |ui| {
-                            switch_row(ui, widgets::Icon::Zap, ORANGE, "자동 실행", Some("확인 없이 바로 실행합니다"), &mut self.auto_approve);
+                            switch_row(ui, "자동 실행", Some("확인 없이 바로 실행합니다"), &mut self.auto_approve);
                         });
                     },
                 );
@@ -262,8 +252,6 @@ impl AiForm {
                     |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal_top(|ui| {
-                            ui.spacing_mut().item_spacing.x = 8.0;
-                            ui.add(widgets::Icon::Shield.image(widgets::ICON_MD, pal.accent));
                             ui.add(
                                 egui::Label::new(
                                     RichText::new(format!(
@@ -281,7 +269,7 @@ impl AiForm {
                 );
                 ui.add_space(12.0);
 
-                widgets::section_title(ui, widgets::Icon::Server, pal.accent, "제공자·모델", None);
+                widgets::section_title(ui, "제공자·모델", None);
                 // Provider names stay text: no logos.
                 let tabs = [(Tab::Claude, "Claude"), (Tab::Gpt, "GPT"), (Tab::Gemini, "Gemini"), (Tab::Server, "내 서버")];
                 if widgets::segmented(ui, &mut self.tab, &tabs) {
@@ -363,8 +351,7 @@ impl AiForm {
             url_error.as_deref(),
             |ui| {
                 ui.add(
-                    widgets::text_input(ui, &mut self.base_url, "http://localhost:11434", width, url_error.is_some())
-                        .leading_icon(widgets::Icon::Globe),
+                    widgets::text_input(ui, &mut self.base_url, "http://localhost:11434", width, url_error.is_some()),
                 );
                 ui.label(
                     RichText::new("https 주소, 또는 이 기기·사내망의 http 주소")
@@ -415,7 +402,7 @@ impl AiForm {
                     // The input and the button together fill the row, like the inputs above.
                     let button_width = 132.0;
                     let width = (ui.available_width() - button_width - ui.spacing().item_spacing.x).max(120.0);
-                    ui.add(widgets::text_input(ui, model, hint, width, false).leading_icon(widgets::Icon::Cpu));
+                    ui.add(widgets::text_input(ui, model, hint, width, false));
                     load = ui
                         .add_sized(
                             [button_width, 32.0],
@@ -503,7 +490,7 @@ impl AiForm {
         let error = self.error_for(Field::Key);
         widgets::field(ui, label, error.as_deref(), |ui| {
             ui.add(
-                widgets::text_input(ui, &mut self.key, hint, width, error.is_some()).password(true).leading_icon(widgets::Icon::Key),
+                widgets::text_input(ui, &mut self.key, hint, width, error.is_some()).password(true),
             );
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;

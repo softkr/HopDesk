@@ -75,7 +75,7 @@ pub const TITLE_SIZE: f32 = 16.0;
 pub const HEADING_SIZE: f32 = 22.0;
 
 pub const RADIUS: u8 = 9;
-pub const CARD_RADIUS: u8 = 16;
+pub const CARD_RADIUS: u8 = 12;
 /// Hero controls (large buttons) and floating overlays (toasts): slightly rounder than inputs.
 pub const FLOAT_RADIUS: u8 = 12;
 
