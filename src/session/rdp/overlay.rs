@@ -74,9 +74,9 @@ const WHITE: Color = 0xff_ff_ff;
 const BLACK: Color = 0x00_00_00;
 /// The system orange, for the approval state's character and dot.
 const ORANGE: Color = 0xff_9f_0a;
-/// Where a proposed action acts, on the session and beside it in the list: dark enough under a
-/// white number (5.3:1) and against a light screen.
-const MARKER: Color = 0xc9_34_00;
+/// Where a proposed action acts, on the session and beside it in the list: the accent, as these
+/// are the AI's next steps and not a fault; dark enough under a white number (4.7:1).
+const MARKER: Color = 0x00_71_e3;
 
 /// Colors of the glass surfaces, after the system appearance.
 struct Theme {
@@ -938,10 +938,10 @@ impl Overlay {
         let theme = self.theme();
         // Many faint layers make one soft shadow, a little below the surface.
         let below = Rect {
-            y: rect.y + 5.0 * s,
+            y: rect.y + 4.0 * s,
             ..rect
         };
-        canvas.soft_shadow(below, radius, 1.5 * s, 10, 0.012);
+        canvas.soft_shadow(below, radius, 1.0 * s, 10, 0.012);
         canvas.frost(rect, radius, theme.glass, theme.glass_strength);
         canvas.round_rect_stroke(
             rect,
@@ -969,7 +969,7 @@ impl Overlay {
         let (glyph, color) = match self.state {
             State::Idle => (Glyph::Pointer, theme.secondary),
             State::Thinking | State::Acting => (Glyph::Pointer, theme.accent),
-            State::Approval => (Glyph::Check, theme.orange),
+            State::Approval => (Glyph::Pause, theme.orange),
             State::TakenOver => (Glyph::Hand, theme.secondary),
         };
         let alpha = if matches!(self.state, State::Thinking | State::Acting) {
