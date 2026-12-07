@@ -1,5 +1,5 @@
 #!/bin/sh
-# Renders assets/icon/*.svg (HopDesk icon set v1.0) into every icon the builds use:
+# Renders assets/icon/*.svg (HopDesk icon set v2.0: the hop mark) into every icon the builds use:
 #   HopDesk.icns          macOS app bundle
 #   icon-256.png          macOS window/Dock icon (on Apple's icon grid, with margin and shadow)
 #   icon-session-256.png  macOS Dock icon of a session window (dark variant, same grid)
