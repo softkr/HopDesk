@@ -54,11 +54,11 @@ pub fn ui(
             hairline(ui, &pal);
             ui.add_space(14.0);
             let connecting = if profile.vpn.is_some() {
-                "VPN에 연결하는 중...".to_owned()
+                "VPN에 연결하는 중…".to_owned()
             } else if profile.use_jump {
-                "점프 호스트에 연결하는 중...".to_owned()
+                "점프 호스트에 연결하는 중…".to_owned()
             } else {
-                format!("{}에 연결하는 중...", super::target_noun(profile.protocol))
+                format!("{}에 연결하는 중…", super::target_noun(profile.protocol))
             };
             // Each step of the session swaps in its controls with a fade.
             let phase = match state {
@@ -75,23 +75,19 @@ pub fn ui(
         });
         ui.add_space(12.0);
 
-        // Always shown, so the layout does not jump; without numbers it says why.
-        let empty = Traffic::default();
-        let traffic = live.traffic.unwrap_or(&empty);
+        // Only while there is something to measure: a session that is up, over a tunnel or VNC
+        // (a direct RDP or SSH connection is not metered).
         let up = matches!(state, Some(State::Connected | State::Reconnecting));
-        let hint = if !up {
-            "연결하면 속도가 표시됩니다"
-        } else if profile.is_tunneled() || profile.protocol == Protocol::Vnc {
-            "측정하는 중..."
-        } else {
-            "직접 접속은 속도를 측정하지 않습니다"
-        };
-        card(ui, |ui| {
-            widgets::card_header(ui, "실시간 트래픽", |ui| traffic_legend(ui, &pal, traffic));
-            ui.add_space(6.0);
-            traffic_chart(ui, &pal, traffic, hint);
-        });
-        ui.add_space(12.0);
+        if up && (profile.is_tunneled() || profile.protocol == Protocol::Vnc) {
+            let empty = Traffic::default();
+            let traffic = live.traffic.unwrap_or(&empty);
+            card(ui, |ui| {
+                widgets::card_header(ui, "실시간 트래픽", |ui| traffic_legend(ui, &pal, traffic));
+                ui.add_space(6.0);
+                traffic_chart(ui, &pal, traffic, "측정하는 중…");
+            });
+            ui.add_space(12.0);
+        }
 
         if profile.protocol == Protocol::Vnc && !profile.is_tunneled() {
             widgets::banner(ui, pal.danger_soft, |ui| {
@@ -142,12 +138,12 @@ fn header(ui: &mut Ui, pal: &Palette, profile: &Profile, state: Option<&State>, 
         let menu = widgets::icon_button(ui, Icon::Ellipsis, 32.0).on_hover_text("더 보기");
         egui::Popup::menu(&menu).show(|ui| {
             ui.set_min_width(180.0);
-            if ui.button("호스트 키 초기화...").clicked() {
+            if ui.button("호스트 키 초기화…").clicked() {
                 *action = Action::ForgetKeys;
                 ui.close();
             }
             ui.separator();
-            let delete = egui::Button::new(RichText::new("연결 삭제...").color(pal.danger));
+            let delete = egui::Button::new(RichText::new("연결 삭제…").color(pal.danger));
             if ui
                 .add_enabled(!busy, delete)
                 .on_disabled_hover_text("연결 중에는 삭제할 수 없습니다")
@@ -308,10 +304,11 @@ fn hairline(ui: &mut Ui, pal: &Palette) {
     ui.painter().hline(rect.x_range(), rect.center().y, Stroke::new(1.0, pal.border));
 }
 
-/// One stop on the route: its icon and name.
+/// One stop on the route: its icon, what it is, and its address in this connection.
 struct Stop {
     icon: Icon,
     title: String,
+    address: String,
 }
 
 /// The route diagram, doubling as the progress indicator: a tile per stop (this device, the jump
@@ -334,21 +331,23 @@ fn route(ui: &mut Ui, pal: &Palette, profile: &Profile, state: Option<&State>, l
     let local = Stop {
         icon: Icon::Laptop,
         title: super::platform::THIS_DEVICE.to_owned(),
+        address: String::new(),
     };
     let target = Stop {
         icon: if profile.protocol == Protocol::Ssh { Icon::Terminal } else { Icon::Monitor },
         title: super::target_noun(profile.protocol).to_owned(),
+        address: profile.target.host.clone(),
     };
     // The tunnel's link shows its measured round trip while the session is up.
     let tunnel_link = |name: &str| match (state, latency) {
         (Some(State::Connected), Some(latency)) => format!("{name} · {}", format_latency(latency)),
         _ => name.to_owned(),
     };
-    let (stops, link_labels, positions) = if profile.vpn.is_some() {
-        let middle = Stop { icon: Icon::Shield, title: "VPN".to_owned() };
+    let (stops, link_labels, positions) = if let Some(vpn) = &profile.vpn {
+        let middle = Stop { icon: Icon::Shield, title: "VPN".to_owned(), address: vpn.endpoint.clone() };
         (vec![local, middle, target], vec![tunnel_link("WireGuard"), target_link], vec![1.0 / 6.0, 0.5, 5.0 / 6.0])
     } else if profile.use_jump {
-        let middle = Stop { icon: Icon::Server, title: "점프 호스트".to_owned() };
+        let middle = Stop { icon: Icon::Server, title: "점프 호스트".to_owned(), address: profile.jump.host.clone() };
         (vec![local, middle, target], vec![tunnel_link("SSH"), target_link], vec![1.0 / 6.0, 0.5, 5.0 / 6.0])
     } else {
         // Direct connection: this device -> target. A failure before the session is the target's.
@@ -369,8 +368,6 @@ fn route(ui: &mut Ui, pal: &Palette, profile: &Profile, state: Option<&State>, l
         (vec![local, target], vec![target_link], vec![0.25, 0.75])
     };
     let node_count = stops.len();
-    let connected = matches!(state, Some(State::Connected));
-
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, DIAGRAM_HEIGHT), Sense::hover());
     let painter = ui.painter_at(rect.expand(8.0));
@@ -378,7 +375,7 @@ fn route(ui: &mut Ui, pal: &Palette, profile: &Profile, state: Option<&State>, l
     let xs: Vec<f32> = positions.iter().map(|f| rect.left() + rect.width() * f).collect();
     let color = |n: Node| match n {
         Idle => pal.border,
-        Done => pal.success,
+        Done => pal.text_weak,
         Active => pal.accent,
         Error => pal.danger,
     };
@@ -430,14 +427,12 @@ fn route(ui: &mut Ui, pal: &Palette, profile: &Profile, state: Option<&State>, l
 
     for (i, node) in nodes.iter().take(node_count).enumerate() {
         let stop = &stops[i];
-        let arrived = connected && i == node_count - 1;
         // A step that fails shakes once, like a rejected password field.
         let shake = motion::shake(&ctx, anim("shake", i), *node == Error);
         let center = Pos2::new(xs[i] + shake, cy);
         let tile = egui::Rect::from_center_size(center, Vec2::splat(TILE));
         let c = color(*node);
         let (fill, border, icon_color) = match node {
-            _ if arrived => (pal.surface.lerp_to_gamma(pal.success, 0.12), pal.success, pal.success),
             Idle => (pal.surface, pal.border, pal.text_weak),
             Done => (pal.surface, pal.border, pal.text),
             Active => (pal.accent_soft, pal.accent, pal.accent),
@@ -458,16 +453,25 @@ fn route(ui: &mut Ui, pal: &Palette, profile: &Profile, state: Option<&State>, l
         let badge = motion::pop(&ctx, anim("badge", i), *node == Error, motion::SLOW);
         if badge > 0.0 {
             let bc = tile.right_top() + Vec2::new(-3.0, 3.0);
-            painter.circle(bc, BADGE_RADIUS * badge, pal.danger, Stroke::new(2.0, pal.surface));
-            // Fading out after a dismiss: the disc alone.
-            if *node == Error {
-                let font = FontId::new(11.0 * badge, bold_family());
-                painter.text(bc, Align2::CENTER_CENTER, "!", font, Color32::WHITE);
-            }
+            // The list's alert mark, on a disc of the card's color that lifts it off the tile.
+            painter.circle_filled(bc, BADGE_RADIUS * badge, pal.surface);
+            widgets::paint_icon_scaled(ui, Icon::Alert, bc, BADGE_RADIUS * 2.0, badge, pal.danger);
         }
 
         let y = tile.bottom() + 16.0;
         painter.text(Pos2::new(center.x, y), Align2::CENTER_CENTER, &stop.title, FontId::new(13.5, bold_family()), pal.text);
+        if !stop.address.is_empty() {
+            // Cut short rather than run into the next stop's.
+            let room = rect.width() / node_count as f32 - 12.0;
+            let mut job = egui::text::LayoutJob::single_section(
+                stop.address.clone(),
+                egui::TextFormat::simple(label_font.clone(), pal.text_weak),
+            );
+            job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+            let galley = painter.layout_job(job);
+            let at = Pos2::new(center.x - galley.size().x / 2.0, y + 10.0);
+            painter.galley(at, galley, pal.text_weak);
+        }
     }
 
     if animating {
@@ -477,12 +481,15 @@ fn route(ui: &mut Ui, pal: &Palette, profile: &Profile, state: Option<&State>, l
 
 /// Route diagram geometry: the stop tiles, the gap between a tile and its links, the icon in a
 /// tile and the failure badge on its corner.
-const DIAGRAM_HEIGHT: f32 = 102.0;
+const DIAGRAM_HEIGHT: f32 = 120.0;
 const TILE: f32 = 56.0;
-const TILE_RADIUS: u8 = 12;
+const TILE_RADIUS: u8 = super::theme::CARD_RADIUS;
 const LINK_GAP: f32 = 12.0;
 const NODE_ICON: f32 = 26.0;
 const BADGE_RADIUS: f32 = 9.0;
+
+/// The connect button: the size of the other actions in its row, wide enough for its keycap.
+const CONNECT_WIDTH: f32 = 104.0;
 
 /// Idle, connecting and connected share one height so the cards below do not jump between states.
 const STATUS_HEIGHT: f32 = 50.0;
@@ -503,11 +510,17 @@ fn status_area(ui: &mut Ui, pal: &Palette, protocol: Protocol, connecting: &str,
     };
     match state {
         None => {
-            ui.allocate_ui_with_layout(size, egui::Layout::top_down(egui::Align::Center), |ui| {
-                if widgets::hero_button(ui, "연결", Some("↵ Enter"), 200.0).clicked() {
-                    *action = Action::Connect;
-                }
-            });
+            row(
+                ui,
+                &mut |ui| {
+                    ui.label(RichText::new("연결되어 있지 않습니다").color(pal.text_weak));
+                },
+                &mut |ui| {
+                    if widgets::hero_button(ui, "연결", Some("↵"), CONNECT_WIDTH).clicked() {
+                        *action = Action::Connect;
+                    }
+                },
+            );
         }
         Some(State::Connected) => {
             let window = match protocol {
@@ -532,8 +545,8 @@ fn status_area(ui: &mut Ui, pal: &Palette, protocol: Protocol, connecting: &str,
         }
         _ => {
             let text = match state {
-                Some(State::Remote) => format!("{}에 로그인하는 중...", super::target_noun(protocol)),
-                Some(State::Reconnecting) => "연결이 끊겨 다시 연결하는 중...".to_owned(),
+                Some(State::Remote) => format!("{}에 로그인하는 중…", super::target_noun(protocol)),
+                Some(State::Reconnecting) => "연결이 끊겨 다시 연결하는 중…".to_owned(),
                 _ => connecting.to_owned(),
             };
             row(
@@ -561,7 +574,7 @@ fn failure(ui: &mut Ui, pal: &Palette, info: &FailureInfo, action: &mut Action) 
         ui.horizontal(|ui| {
             // The primary button is the step that can actually fix this failure.
             if info.key_changed {
-                if widgets::danger_button(ui, "호스트 키 초기화...").clicked() {
+                if widgets::danger_button(ui, "호스트 키 초기화…").clicked() {
                     *action = Action::ForgetKeys;
                 }
             } else if info.fix_in_settings {

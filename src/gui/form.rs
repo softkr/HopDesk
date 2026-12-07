@@ -671,7 +671,7 @@ impl Form {
                 if self.auth == Auth::Key {
                     field(ui, "개인 키 파일", err(Field::KeyPath), |ui| {
                         input_row(ui, full, |ui| {
-                            if ui.button("찾아보기...").clicked()
+                            if ui.button("찾아보기…").clicked()
                                 && let Some(path) = pick_key_file(&self.key_path)
                             {
                                 self.key_path = display_path(&path);
@@ -763,7 +763,7 @@ impl Form {
                 if self.target_auth == Auth::Key {
                     field(ui, "개인 키 파일", err(Field::TargetKeyPath), |ui| {
                         input_row(ui, full, |ui| {
-                            if ui.button("찾아보기...").clicked()
+                            if ui.button("찾아보기…").clicked()
                                 && let Some(path) = pick_key_file(&self.target_key_path)
                             {
                                 self.target_key_path = display_path(&path);
@@ -882,7 +882,7 @@ impl Form {
         let pal = palette(ui);
         let err = |f: Field| errors.get(&f).map(String::as_str);
         ui.horizontal(|ui| {
-            if ui.button("WireGuard 설정 파일 가져오기...").clicked()
+            if ui.button("WireGuard 설정 파일 가져오기…").clicked()
                 && let Some(path) = pick_vpn_config()
             {
                 self.import_vpn_config(&path);
@@ -1033,7 +1033,7 @@ fn parse_port(s: &str) -> Option<u16> {
     s.trim().parse::<u16>().ok().filter(|p| *p > 0)
 }
 
-fn display_path(path: &std::path::Path) -> String {
+pub(super) fn display_path(path: &std::path::Path) -> String {
     match directories::BaseDirs::new() {
         Some(dirs) => match path.strip_prefix(dirs.home_dir()) {
             Ok(rest) => format!("~/{}", rest.display()),

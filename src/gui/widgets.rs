@@ -109,7 +109,7 @@ fn keycap_layout(ui: &Ui, text: &str, color: Color32) -> (std::sync::Arc<egui::G
 
 fn paint_keycap(ui: &Ui, rect: egui::Rect, galley: std::sync::Arc<egui::Galley>, fill: Color32, stroke: Color32) {
     let painter = ui.painter();
-    painter.rect(rect, CornerRadius::same(5), fill, Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
+    painter.rect(rect, CornerRadius::same(4), fill, Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
     let pos = rect.center() - galley.size() / 2.0;
     painter.galley(pos, galley, Color32::PLACEHOLDER);
 }
@@ -362,17 +362,22 @@ pub fn toggle(ui: &mut Ui, on: &mut bool) -> Response {
     response
 }
 
-/// Two or more mutually exclusive options shown as one segmented control.
+/// Two or more mutually exclusive options shown as one segmented control. It fills the row with
+/// equal segments, so its edges line up with the inputs above and below it.
 pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) -> bool {
+    const PAD: i8 = 3;
+    const GAP: f32 = 2.0;
     let pal = palette(ui);
     let mut changed = false;
+    let count = options.len().max(1) as f32;
+    let segment = ((ui.available_width() - f32::from(PAD) * 2.0 - GAP * (count - 1.0)) / count).max(48.0);
     Frame::new()
         .fill(pal.subtle)
         .corner_radius(CornerRadius::same(RADIUS))
-        .inner_margin(Margin::same(3))
+        .inner_margin(Margin::same(PAD))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
+                ui.spacing_mut().item_spacing.x = GAP;
                 for (option, label) in options {
                     let selected = *value == *option;
                     let color = if selected { pal.text } else { pal.text_weak };
@@ -383,7 +388,7 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T,
                     };
                     let mut button = egui::Button::new(text)
                         .corner_radius(CornerRadius::same(RADIUS - 2))
-                        .min_size(Vec2::new(96.0, 28.0));
+                        .min_size(Vec2::new(segment, 28.0));
                     button = if selected {
                         button.fill(pal.surface).stroke(Stroke::new(1.0, pal.border))
                     } else {
@@ -404,7 +409,7 @@ pub const ICON_SM: f32 = 16.0;
 pub const ICON_MD: f32 = 20.0;
 
 /// Lucide icons (assets/icons/lucide, ISC; fetched by scripts/fetch-icons.sh). They share one
-/// 24 px grid and 2 px stroke, so every icon has the same optical size and weight. resvg rasterizes
+/// 24 px grid and 1.5 px stroke, so every icon has the same optical size and weight. resvg rasterizes
 /// them at the exact pixel size; the white strokes take the palette color as a tint.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
@@ -422,6 +427,10 @@ pub enum Icon {
     Terminal,
     Plus,
     Ellipsis,
+    /// App settings.
+    Gear,
+    /// Connecting from the list.
+    Play,
     Trash,
     Search,
     Success,
@@ -453,7 +462,9 @@ impl Icon {
             Icon::Monitor => lucide!("monitor"),
             Icon::Terminal => lucide!("square-terminal"),
             Icon::Plus => lucide!("plus"),
-            Icon::Ellipsis => lucide!("ellipsis-vertical"),
+            Icon::Ellipsis => lucide!("ellipsis"),
+            Icon::Gear => lucide!("settings"),
+            Icon::Play => lucide!("play"),
             Icon::Trash => lucide!("trash-2"),
             Icon::Search => lucide!("search"),
             Icon::Success => lucide!("circle-check"),
