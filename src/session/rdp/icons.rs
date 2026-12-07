@@ -9,7 +9,8 @@ use resvg::{tiny_skia, usvg};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Glyph {
     ArrowUp,
-    Check,
+    /// Waiting for the person's answer.
+    Pause,
     Hand,
     Pointer,
 }
@@ -18,7 +19,7 @@ impl Glyph {
     fn svg(self) -> &'static str {
         match self {
             Self::ArrowUp => include_str!("../../../assets/icons/lucide/arrow-up.svg"),
-            Self::Check => include_str!("../../../assets/icons/lucide/check.svg"),
+            Self::Pause => include_str!("../../../assets/icons/lucide/pause.svg"),
             Self::Hand => include_str!("../../../assets/icons/lucide/hand.svg"),
             Self::Pointer => include_str!("../../../assets/icons/lucide/mouse-pointer-2.svg"),
         }
@@ -71,7 +72,7 @@ mod tests {
     fn every_glyph_draws_something_inside_its_square() {
         for glyph in [
             Glyph::ArrowUp,
-            Glyph::Check,
+            Glyph::Pause,
             Glyph::Hand,
             Glyph::Pointer,
         ] {
@@ -87,6 +88,6 @@ mod tests {
 
     #[test]
     fn a_zero_size_is_refused() {
-        assert!(mask(Glyph::Check, 0).is_none());
+        assert!(mask(Glyph::Pause, 0).is_none());
     }
 }
