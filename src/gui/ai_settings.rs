@@ -4,24 +4,25 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use eframe::egui::{self, Id, Key, RichText};
+use eframe::egui::{self, RichText};
 
-use super::theme::{Bold as _, palette};
+use super::theme::{Bold as _, HEADING_SIZE, TITLE_SIZE, palette};
 use super::{platform, widgets};
 use crate::agent::action::Coordinates;
 use crate::agent::provider::{self, Kind};
 use crate::profile::{AiSettings, ProfileStore};
 
-/// What the settings window ended with.
+/// What the settings page asks for.
 pub(super) enum Outcome {
     Open,
     /// Saved; the text is for a toast.
     Saved(String),
     Cancelled,
+    OpenSharedFolder,
+    PickSharedFolder,
+    /// Look for a newer release now.
+    CheckUpdate,
 }
-
-/// The window's height left for the buttons and margins outside the scrolled part.
-const OUTSIDE_SCROLL: f32 = 140.0;
 
 /// A model list being fetched for a provider, then its models or why it failed.
 type Listing = Arc<Mutex<Option<Result<Vec<String>, String>>>>;
@@ -217,59 +218,61 @@ impl AiForm {
         }
     }
 
-    pub(super) fn ui(&mut self, ctx: &egui::Context, store: &mut ProfileStore) -> Outcome {
+    /// Draws the settings page in the main pane: the AI, the shared folder and the app itself.
+    pub(super) fn ui(&mut self, ui: &mut egui::Ui, store: &mut ProfileStore, shared_folder: &std::path::Path) -> Outcome {
+        let pal = palette(ui);
         let mut outcome = Outcome::Open;
-        let frame =
-            egui::Frame::popup(&ctx.global_style()).inner_margin(egui::Margin::symmetric(24, 20));
-        let modal = egui::Modal::new(Id::unique("ai_settings")).frame(frame).show(ctx, |ui| {
-            let pal = palette(ui);
-            ui.set_width(460.0);
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 1.0;
-                ui.label(RichText::new("AI 공동 작업자").size(17.0).bold().color(pal.text));
-                ui.label(RichText::new("원격 데스크톱 창의 AI와 대화하며 PC를 함께 조작합니다.").small().color(pal.text_weak));
-            });
-            ui.add_space(14.0);
-            // A small window scrolls the settings; the buttons below stay in view.
-            let max_height = (ctx.content_rect().height() - OUTSIDE_SCROLL).max(160.0);
-            let scrolled = egui::ScrollArea::vertical().max_height(max_height).auto_shrink([false, true]).show(ui, |ui| {
-                // The two switches, grouped like a settings list.
-                egui::Frame::new().fill(pal.bg).corner_radius(egui::CornerRadius::same(12)).inner_margin(egui::Margin::symmetric(14, 4)).show(
-                    ui,
-                    |ui| {
-                        ui.set_width(ui.available_width());
-                        switch_row(ui, "RDP 세션에서 AI 사용", None, &mut self.enabled);
-                        ui.add(egui::Separator::default().spacing(0.0));
-                        // Acting by itself means nothing while the AI is off.
-                        ui.add_enabled_ui(self.enabled, |ui| {
-                            switch_row(ui, "자동 실행", Some("확인 없이 바로 실행합니다"), &mut self.auto_approve);
-                        });
-                    },
-                );
-                ui.add_space(8.0);
-                egui::Frame::new().fill(pal.accent_soft).corner_radius(egui::CornerRadius::same(10)).inner_margin(egui::Margin::symmetric(12, 10)).show(
-                    ui,
-                    |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal_top(|ui| {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(format!(
-                                    "켜면 원격 화면이 {}로 전송됩니다. AI의 동작은 실행하기 전에 먼저 보여 드리며, 자동 실행도 Esc로 막을 수 있습니다. \
-                                     직접 조작 중이거나 안전 확인이 필요한 동작은 자동 실행하지 않습니다.",
-                                    provider::destination(&self.settings())
-                                ))
-                                    .small()
-                                    .color(pal.text),
-                                )
-                                .wrap(),
-                            );
-                        });
-                    },
-                );
-                ui.add_space(12.0);
 
-                widgets::section_title(ui, "제공자·모델", None);
+        ui.add_space(20.0);
+        ui.horizontal(|ui| {
+            ui.add_space(4.0);
+            ui.label(RichText::new("설정").size(HEADING_SIZE).bold());
+        });
+        ui.add_space(12.0);
+
+        // Footer first so it stays pinned at the bottom.
+        egui::Panel::bottom("settings_footer")
+            .show_separator_line(true)
+            .frame(egui::Frame::new().fill(pal.bg).inner_margin(egui::Margin::symmetric(4, 12)))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if let Some((Field::General, error)) = &self.error {
+                        ui.label(RichText::new(error).color(pal.danger));
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if widgets::primary_button(ui, "저장").on_hover_text(platform::shortcut("S")).clicked()
+                            && let Some(toast) = self.save(store)
+                        {
+                            outcome = Outcome::Saved(toast);
+                        }
+                        if ui.button("닫기").on_hover_text("Esc").clicked() {
+                            outcome = Outcome::Cancelled;
+                        }
+                    });
+                });
+            });
+
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 12.0;
+            widgets::card(ui, |ui| {
+                widgets::section_title(ui, "AI", Some("원격 데스크톱 창에서 AI와 대화하며 PC를 함께 조작합니다."));
+                switch_row(ui, "RDP 세션에서 AI 사용", None, &mut self.enabled);
+                ui.add(egui::Separator::default().spacing(0.0));
+                // Acting by itself means nothing while the AI is off.
+                ui.add_enabled_ui(self.enabled, |ui| {
+                    switch_row(ui, "자동 실행", Some("확인 없이 바로 실행합니다"), &mut self.auto_approve);
+                });
+                ui.add_space(4.0);
+                let notice = format!(
+                    "켜면 원격 화면이 {}로 전송됩니다. AI의 동작은 실행하기 전에 먼저 보여 드리며, 자동 실행도 Esc로 막을 수 있습니다. \
+                     직접 조작 중이거나 안전 확인이 필요한 동작은 자동 실행하지 않습니다.",
+                    provider::destination(&self.settings())
+                );
+                ui.add(egui::Label::new(RichText::new(notice).small().color(pal.text_weak)).wrap());
+            });
+
+            widgets::card(ui, |ui| {
+                widgets::section_title(ui, "제공자·모델", Some("바꾼 설정은 새로 여는 세션부터 적용됩니다."));
                 // Provider names stay text: no logos.
                 let tabs = [(Tab::Claude, "Claude"), (Tab::Gpt, "GPT"), (Tab::Gemini, "Gemini"), (Tab::Server, "내 서버")];
                 if widgets::segmented(ui, &mut self.tab, &tabs) {
@@ -277,52 +280,54 @@ impl AiForm {
                     self.error = None;
                     self.confirm_delete = false;
                 }
-                ui.add_space(10.0);
-
                 // The key follows the server address, or comes first without one; then the model,
                 // which "모델 불러오기" lists with that key.
                 if self.tab == Tab::Server {
                     self.server_fields(ui);
-                    ui.add_space(10.0);
                 }
                 self.key_field(ui);
-                ui.add_space(10.0);
                 self.model_field(ui);
                 if self.tab == Tab::Server {
-                    ui.add_space(6.0);
                     egui::CollapsingHeader::new(RichText::new("고급").color(pal.text_weak)).id_salt("ai_advanced").show(ui, |ui| {
                         self.coordinates_field(ui);
                     });
                 }
-                if let Some((Field::General, error)) = &self.error {
-                    ui.add_space(6.0);
-                    ui.label(RichText::new(error).small().color(pal.danger));
-                }
-                ui.add_space(4.0);
-                ui.label(RichText::new("바꾼 설정은 새로 여는 세션부터 적용됩니다.").small().color(pal.text_weak));
             });
-            // A hairline over the buttons while more settings are hidden below it.
-            let hidden_below = scrolled.content_size.y - scrolled.state.clamped_offset().y - scrolled.inner_rect.height();
-            if hidden_below > 1.0 {
-                let edge = scrolled.inner_rect;
-                ui.painter().hline(edge.x_range(), edge.bottom(), egui::Stroke::new(1.0, pal.border));
-            }
-            ui.add_space(14.0);
 
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if (widgets::primary_button(ui, "저장").clicked() || ui.input(|i| i.key_pressed(Key::Enter)))
-                    && let Some(toast) = self.save(store)
-                {
-                    outcome = Outcome::Saved(toast);
-                }
-                if ui.button("취소").clicked() {
-                    outcome = Outcome::Cancelled;
-                }
+            widgets::card(ui, |ui| {
+                widgets::section_title(ui, "공유 폴더", Some("모든 원격 데스크톱 연결이 함께 쓰며, 변경은 바로 적용됩니다."));
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("변경…").clicked() {
+                            outcome = Outcome::PickSharedFolder;
+                        }
+                        if ui.button("열기").clicked() {
+                            outcome = Outcome::OpenSharedFolder;
+                        }
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            let path = super::form::display_path(shared_folder);
+                            ui.add(egui::Label::new(RichText::new(path).color(pal.text)).truncate());
+                        });
+                    });
+                });
             });
+
+            widgets::card(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.label(RichText::new("HopDesk").size(TITLE_SIZE).bold().color(pal.text));
+                        ui.label(RichText::new(concat!("버전 ", env!("CARGO_PKG_VERSION"))).small().color(pal.text_weak));
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("업데이트 확인").clicked() {
+                            outcome = Outcome::CheckUpdate;
+                        }
+                    });
+                });
+            });
+            ui.add_space(8.0);
         });
-        if modal.should_close() && matches!(outcome, Outcome::Open) {
-            outcome = Outcome::Cancelled;
-        }
         outcome
     }
 
@@ -342,7 +347,6 @@ impl AiForm {
             ui.add_space(2.0);
             ui.label(RichText::new("Ollama, vLLM, LM Studio 등은 대개 OpenAI 형식입니다.").small().color(pal.text_weak));
         });
-        ui.add_space(10.0);
         let width = ui.available_width();
         let url_error = self.error_for(Field::Url);
         widgets::field(
@@ -457,11 +461,11 @@ impl AiForm {
                 }
                 let note = match kind {
                     Kind::Anthropic => {
-                        "computer_toolset_20260801을 지원하는 모델이어야 합니다(Opus·Sonnet·Haiku 5.5 이후). \
+                        "화면 조작을 지원하는 모델이어야 합니다(Opus·Sonnet·Haiku 5.5 이후). \
                      Opus가 가장 정확하고, Haiku가 가장 빠르고 저렴합니다."
                     }
                     Kind::OpenAi | Kind::Gemini => {
-                        "화면 조작(computer use)을 지원하는 모델이어야 합니다. 지원 모델은 제공자 문서에서 확인하세요."
+                        "화면 조작을 지원하는 모델이어야 합니다. 지원 모델은 제공자 문서에서 확인하세요."
                     }
                     _ => {
                         "화면을 보고 도구를 호출할 수 있는 비전 모델이어야 합니다. UI 조작용으로 학습된 모델이 정확합니다."
@@ -508,7 +512,8 @@ impl AiForm {
                 }
                 if !self.confirm_delete {
                     ui.label(RichText::new(status).small().color(pal.text_weak));
-                    let delete = widgets::labeled_button(widgets::Icon::Trash, RichText::new("키 삭제").small(), pal.danger).frame(false);
+                    // Quiet until asked for: removing a key is rare, and red belongs to the confirmation.
+                    let delete = egui::Button::new(RichText::new("키 삭제").small().color(pal.text_weak)).frame(false);
                     self.confirm_delete = ui.add(delete).clicked();
                     return;
                 }
@@ -542,7 +547,7 @@ impl AiForm {
     }
 
     /// Stores the key and settings; `None` keeps the window open with an error.
-    fn save(&mut self, store: &mut ProfileStore) -> Option<String> {
+    pub(super) fn save(&mut self, store: &mut ProfileStore) -> Option<String> {
         let settings = self.settings();
         let kind = settings.kind;
         let key = self.key.trim().to_owned();

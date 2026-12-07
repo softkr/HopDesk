@@ -105,10 +105,9 @@ pub fn run() -> anyhow::Result<()> {
         Box::new(|cc| {
             motion::follow_system();
             theme::apply(&cc.egui_ctx);
-            #[cfg_attr(not(any(target_os = "macos", windows)), expect(unused_mut, reason = "no tray"))]
             let mut launcher = Launcher::new();
-            #[cfg_attr(not(any(target_os = "macos", windows)), expect(unused_variables, reason = "no tray"))]
             let check_now = launcher.start_update_checks(&cc.egui_ctx);
+            launcher.check_update = Some(check_now.clone());
             #[cfg(any(target_os = "macos", windows))]
             match tray::Tray::new(&cc.egui_ctx, check_now) {
                 Ok(tray) => launcher.tray = Some(tray),
@@ -124,6 +123,8 @@ pub fn run() -> anyhow::Result<()> {
 enum View {
     Detail,
     Edit { form: Box<Form>, original: Box<Form> },
+    /// App settings: the AI, the shared folder, updates.
+    Settings(Box<ai_settings::AiForm>),
 }
 
 /// Where the user wants to go; may need confirmation when the form has unsaved changes.
@@ -132,6 +133,7 @@ enum Nav {
     Select(Uuid),
     New,
     Edit(Uuid),
+    Settings,
     CloseEditor,
 }
 
@@ -182,8 +184,8 @@ pub struct Launcher {
     view: View,
     search: String,
     dialog: Option<Dialog>,
-    /// The AI settings window, while open.
-    ai_form: Option<ai_settings::AiForm>,
+    /// Asks the update thread to look for a release now.
+    check_update: Option<mpsc::Sender<()>>,
     toasts: Vec<Toast>,
     next_toast: u64,
     sessions: Sessions,
@@ -222,7 +224,7 @@ impl Launcher {
             view: View::Detail,
             search: String::new(),
             dialog: None,
-            ai_form: None,
+            check_update: None,
             toasts: Vec::new(),
             next_toast: 0,
             sessions,
@@ -377,6 +379,7 @@ impl Launcher {
                     self.view = View::Edit { original: form.clone(), form };
                 }
             }
+            Nav::Settings => self.view = View::Settings(Box::new(ai_settings::AiForm::open(&self.store))),
             Nav::CloseEditor => self.view = View::Detail,
         }
     }
@@ -508,7 +511,6 @@ impl Launcher {
             });
 
         self.dialogs(&ctx);
-        self.ai_settings(&ctx);
         self.draw_toasts(&ctx);
     }
 
@@ -529,6 +531,13 @@ impl Launcher {
             View::Edit { .. } => {
                 if pressed(Modifiers::COMMAND, Key::S) {
                     self.save(ctx);
+                } else if pressed(Modifiers::NONE, Key::Escape) {
+                    self.navigate(Nav::CloseEditor);
+                }
+            }
+            View::Settings(_) => {
+                if pressed(Modifiers::COMMAND, Key::S) {
+                    self.save_settings(ctx);
                 } else if pressed(Modifiers::NONE, Key::Escape) {
                     self.navigate(Nav::CloseEditor);
                 }
@@ -577,11 +586,8 @@ impl Launcher {
                 {
                     self.navigate(Nav::New);
                 }
-                if widgets::ghost_button(ui, RichText::new("AI").color(pal.text_weak))
-                    .on_hover_text("AI 공동 작업자 설정")
-                    .clicked()
-                {
-                    self.ai_form = Some(ai_settings::AiForm::open(&self.store));
+                if widgets::icon_button(ui, widgets::Icon::Gear, 30.0).on_hover_text("설정").clicked() {
+                    self.navigate(Nav::Settings);
                 }
             });
         });
@@ -603,20 +609,9 @@ impl Launcher {
         self.update_card(ui);
 
         let list: Vec<Profile> = self.filtered().into_iter().cloned().collect();
-        if !self.store.profiles().is_empty() {
-            let open = self.store.profiles().iter().filter(|p| self.sessions.state(p.id) == Some(State::Connected)).count();
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("연결 · {}", self.store.profiles().len())).small().bold().color(pal.text_weak));
-                if open > 0 {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new(format!("{open}개 사용 중")).small().color(pal.text_weak));
-                    });
-                }
-            });
-            ui.add_space(2.0);
-        }
         let mut clicked = None;
         let mut double = None;
+        let mut connect = None;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             // Painted under the rows once their positions are known, so it can slide between them.
@@ -626,7 +621,10 @@ impl Launcher {
                 let state = self.sessions.state(p.id);
                 let selected = self.selected == Some(p.id) && matches!(self.view, View::Detail)
                     || matches!(&self.view, View::Edit { form, .. } if form.id == Some(p.id));
-                let response = list_row(ui, &pal, p, selected, state.as_ref());
+                let (response, play) = list_row(ui, &pal, p, selected, state.as_ref());
+                if play {
+                    connect = Some(p.id);
+                }
                 if selected {
                     selected_row = Some(response.rect);
                 }
@@ -648,6 +646,13 @@ impl Launcher {
         if let Some(id) = clicked {
             self.navigate(Nav::Select(id));
         }
+        if let Some(id) = connect {
+            self.navigate(Nav::Select(id));
+            // Not while a dialog asks about unsaved changes: connecting waits for the answer.
+            if self.dialog.is_none() {
+                self.connect(ui.ctx(), id);
+            }
+        }
         if let Some(id) = double
             && matches!(self.view, View::Detail)
             && !self.sessions.state(id).is_some_and(|s| s.is_active())
@@ -660,6 +665,7 @@ impl Launcher {
     fn main(&mut self, ui: &mut Ui) {
         let key = match &self.view {
             View::Edit { form, .. } => ("edit", form.id),
+            View::Settings(_) => ("settings", None),
             View::Detail => ("detail", self.selected),
         };
         motion::fade_in(ui, Id::unique("main_view"), key, |ui| self.main_view(ui));
@@ -683,6 +689,22 @@ impl Launcher {
                 form::Action::OpenSharedFolder => reveal_in_file_manager(&shared_folder),
                 form::Action::PickSharedFolder => self.pick_shared_folder(&ctx),
                 form::Action::None => {}
+            },
+            View::Settings(form) => match form.ui(ui, &mut self.store, &shared_folder) {
+                ai_settings::Outcome::Open => {}
+                ai_settings::Outcome::Cancelled => self.navigate(Nav::CloseEditor),
+                ai_settings::Outcome::Saved(text) => {
+                    self.view = View::Detail;
+                    self.toast(&ctx, ToastKind::Success, text);
+                }
+                ai_settings::Outcome::OpenSharedFolder => reveal_in_file_manager(&shared_folder),
+                ai_settings::Outcome::PickSharedFolder => self.pick_shared_folder(&ctx),
+                ai_settings::Outcome::CheckUpdate => {
+                    if let Some(check) = &self.check_update {
+                        // The thread outlives the window; a failed send means it has ended.
+                        let _ = check.send(());
+                    }
+                }
             },
             View::Detail => {
                 let Some(profile) = self.selected.and_then(|id| self.profile(id)).cloned() else {
@@ -827,15 +849,12 @@ impl Launcher {
         }
     }
 
-    fn ai_settings(&mut self, ctx: &egui::Context) {
-        let Some(form) = &mut self.ai_form else { return };
-        match form.ui(ctx, &mut self.store) {
-            ai_settings::Outcome::Open => {}
-            ai_settings::Outcome::Cancelled => self.ai_form = None,
-            ai_settings::Outcome::Saved(text) => {
-                self.ai_form = None;
-                self.toast(ctx, ToastKind::Success, text);
-            }
+    /// Saves the settings page from its shortcut; an invalid field keeps the page open.
+    fn save_settings(&mut self, ctx: &egui::Context) {
+        let View::Settings(form) = &mut self.view else { return };
+        if let Some(text) = form.save(&mut self.store) {
+            self.view = View::Detail;
+            self.toast(ctx, ToastKind::Success, text);
         }
     }
 
@@ -973,7 +992,8 @@ fn offer_release(state: &mut UpdateState, release: Release) {
 
 /// One profile in the sidebar: the icon of its protocol, the name with the session state right
 /// after it, and the address under the name.
-fn list_row(ui: &mut Ui, pal: &Palette, p: &Profile, selected: bool, state: Option<&State>) -> egui::Response {
+/// Returns the row's response and whether its connect button was pressed.
+fn list_row(ui: &mut Ui, pal: &Palette, p: &Profile, selected: bool, state: Option<&State>) -> (egui::Response, bool) {
     const HEIGHT: f32 = 52.0;
     const ICON: f32 = 18.0;
     let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), HEIGHT), Sense::click());
@@ -1014,9 +1034,22 @@ fn list_row(ui: &mut Ui, pal: &Palette, p: &Profile, selected: bool, state: Opti
     let connected = motion::pop(&ctx, Id::unique(("mark_connected", p.id)), matches!(state, Some(State::Connected)), motion::SLOW);
     let failed = motion::toggle(&ctx, Id::unique(("mark_failed", p.id)), matches!(state, Some(State::Failed(_))), motion::BASE);
 
+    // Under the pointer, an idle connection offers to connect right there.
+    const PLAY: f32 = 28.0;
+    let play_rect = Rect::from_center_size(Pos2::new(rect.right() - 8.0 - PLAY / 2.0, rect.center().y), Vec2::splat(PLAY));
+    let offer = state.is_none() && ui.rect_contains_pointer(rect);
+    let mut play = false;
+    if offer {
+        play = ui
+            .put(play_rect, |ui: &mut Ui| widgets::icon_button(ui, widgets::Icon::Play, PLAY))
+            .on_hover_text("연결")
+            .clicked();
+    }
+
     const MARK_ROOM: f32 = 22.0;
     let text_left = icon_center.x + ICON / 2.0 + 10.0;
-    let max_w = (rect.right() - 12.0 - text_left).max(20.0);
+    let right = if offer { play_rect.left() - 4.0 } else { rect.right() - 12.0 };
+    let max_w = (right - text_left).max(20.0);
     let name = single_line(ui, &p.name, FontId::new(14.0, bold_family()), pal.text, max_w - MARK_ROOM);
     let address = format!("{}:{}", p.target.host, p.target.port);
     let address = single_line(ui, &address, FontId::proportional(12.0), pal.text_weak, max_w);
@@ -1047,7 +1080,7 @@ fn list_row(ui: &mut Ui, pal: &Palette, p: &Profile, selected: bool, state: Opti
     if response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    response
+    (response, play)
 }
 
 /// The selected row's background. It slides to a newly selected row and fades out where it was
@@ -1072,14 +1105,17 @@ fn paint_selection(ui: &Ui, pal: &Palette, slot: egui::layers::ShapeIdx, row: Op
     let top = motion::value(ctx, Id::unique("selection_top"), target.top(), motion::movement(motion::BASE));
     if shown > 0.0 {
         let rect = Rect::from_min_size(Pos2::new(target.left(), top), target.size()).translate(origin);
-        let fill = pal.accent_soft.gamma_multiply(shown);
+        // Neutral, like a system sidebar: the accent is for controls.
+        let fill = pal.text.gamma_multiply(SELECTION_STRENGTH * shown);
         let shape = egui::epaint::RectShape::filled(rect, CornerRadius::same(ROW_RADIUS), fill);
         ui.painter().set(slot, shape);
     }
 }
 
 /// Corner radius of sidebar rows and their highlight.
-const ROW_RADIUS: u8 = 8;
+const ROW_RADIUS: u8 = theme::RADIUS;
+/// The selected row's fill: the text color at this strength.
+const SELECTION_STRENGTH: f32 = 0.09;
 
 fn single_line(ui: &Ui, text: &str, font: FontId, color: egui::Color32, max_w: f32) -> std::sync::Arc<egui::Galley> {
     let mut job = egui::text::LayoutJob::single_section(text.to_owned(), egui::TextFormat::simple(font, color));

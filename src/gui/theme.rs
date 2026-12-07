@@ -74,10 +74,11 @@ pub fn palette(ui: &Ui) -> Palette {
 pub const TITLE_SIZE: f32 = 16.0;
 pub const HEADING_SIZE: f32 = 22.0;
 
-pub const RADIUS: u8 = 9;
-pub const CARD_RADIUS: u8 = 12;
+/// Two corner radii: controls, and the surfaces that hold them.
+pub const RADIUS: u8 = 6;
+pub const CARD_RADIUS: u8 = 10;
 /// Hero controls (large buttons) and floating overlays (toasts): slightly rounder than inputs.
-pub const FLOAT_RADIUS: u8 = 12;
+pub const FLOAT_RADIUS: u8 = CARD_RADIUS;
 
 pub fn bold_family() -> FontFamily {
     FontFamily::Name("bold".into())

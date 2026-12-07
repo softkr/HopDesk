@@ -131,14 +131,14 @@ fn screenshots() {
         let store = ProfileStore::from_profiles(profiles.clone());
         let form = super::ai_settings::AiForm::for_screenshot(&store, server);
         let mut h = harness(Launcher::with_store(store, sessions.clone()), dark);
-        h.state_mut().ai_form = Some(form);
+        h.state_mut().view = super::View::Settings(Box::new(form));
         shot(&mut h, name);
     }
     // AI off (자동 실행 greyed out), and deleting the key asks first
     let store = ProfileStore::from_profiles(profiles.clone());
     let form = super::ai_settings::AiForm::for_screenshot(&store, false).off_and_confirming_delete();
     let mut h = harness(Launcher::with_store(store, sessions.clone()), false);
-    h.state_mut().ai_form = Some(form);
+    h.state_mut().view = super::View::Settings(Box::new(form));
     shot(&mut h, "20-ai-settings-off-confirm");
 
     // 6. New connection form after a save attempt with missing fields
