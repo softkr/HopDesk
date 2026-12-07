@@ -8,20 +8,6 @@ use super::icons::{self, Glyph};
 /// An `0xRRGGBB` color.
 pub(super) type Color = u32;
 
-/// The orb's glass: graphite above its wave, darkest just over it, and silver below, lightest
-/// at the bottom.
-const ORB_DARK: (Color, Color) = (0x0b_0c_0f, 0x3a_3c_43);
-const ORB_SILVER: (Color, Color) = (0x74_7a_84, 0xdf_e2_e7);
-/// The wave across the orb's middle: how high it swells and how many radians of it one radius
-/// spans, where it starts, and how far below the middle it runs (radii).
-const ORB_WAVE_HEIGHT: f32 = 0.15;
-const ORB_WAVE_TURNS: f32 = 2.8;
-const ORB_WAVE_START: f32 = 2.4;
-const ORB_WAVE_LEVEL: f32 = 0.04;
-/// How wide the line of light along the wave is, and the glow around it (radii).
-const ORB_LINE: f32 = 0.035;
-const ORB_LINE_GLOW: f32 = 0.13;
-
 /// A frame to draw on, in physical pixels.
 pub(super) struct Canvas<'a> {
     pub pixels: &'a mut [u32],
@@ -198,71 +184,6 @@ impl Canvas<'_> {
         }
     }
 
-    /// A glass orb, graphite above and silver below a wave of light that runs across it from
-    /// `colors[0]` through `colors[1]` to `colors[2]`, like the one macOS shows for Siri; the
-    /// wave has flowed `flow` radians.
-    pub fn orb(&mut self, cx: f32, cy: f32, radius: f32, colors: [Color; 3], flow: f32) {
-        self.each_in_sphere(cx, cy, radius, |canvas, x, y, (dx, dy, distance), coverage| {
-            let wave = ORB_WAVE_LEVEL - ORB_WAVE_HEIGHT * (ORB_WAVE_TURNS * dx + ORB_WAVE_START + flow).sin();
-            // Below the wave (positive) or above it, in radii.
-            let below = dy - wave;
-            let mut color = if below < 0.0 {
-                mix(ORB_DARK.0, ORB_DARK.1, -below / 0.9)
-            } else {
-                mix(ORB_SILVER.0, ORB_SILVER.1, below / 0.8)
-            };
-            // The line of light along the wave: white, in a glow of its colors from left to right
-            // that also catches the glass at both ends.
-            let across = dx * 0.5 + 0.5;
-            let tint = if across < 0.5 {
-                mix(colors[0], colors[1], across * 2.0)
-            } else {
-                mix(colors[1], colors[2], across * 2.0 - 1.0)
-            };
-            let rim = ((distance - 0.72) / 0.28).clamp(0.0, 1.0).powi(2);
-            let glow = (-(below / ORB_LINE_GLOW).powi(2)).exp();
-            let line = (-(below / ORB_LINE).powi(2)).exp() * (1.0 - 0.45 * dx * dx);
-            color = mix(color, tint, glow * 0.5 + rim * (-(below / 0.45).powi(2)).exp() * 0.75);
-            color = mix(color, 0xff_ff_ff, line * 0.95);
-            // The glass: a faint edge all round, and light reflected low.
-            let reflection = (1.0 - dx.hypot(dy - 0.78) / 0.42).max(0.0).powf(1.5);
-            color = mix(color, 0xff_ff_ff, rim * 0.14 + reflection * 0.55);
-            canvas.blend(x, y, color, coverage);
-        });
-    }
-
-    /// Visits each pixel of a circle with its offsets and distance from the middle in radii, and
-    /// how much of it the circle covers.
-    fn each_in_sphere(
-        &mut self,
-        cx: f32,
-        cy: f32,
-        radius: f32,
-        mut visit: impl FnMut(&mut Self, i32, i32, (f32, f32, f32), f32),
-    ) {
-        #[expect(clippy::cast_possible_truncation, reason = "screen coordinates")]
-        let (left, top, right, bottom) = (
-            (cx - radius).floor() as i32 - 1,
-            (cy - radius).floor() as i32 - 1,
-            (cx + radius).ceil() as i32 + 1,
-            (cy + radius).ceil() as i32 + 1,
-        );
-        for y in top..bottom {
-            for x in left..right {
-                #[expect(clippy::cast_precision_loss, reason = "screen coordinates")]
-                let (dx, dy) = (
-                    (x as f32 + 0.5 - cx) / radius,
-                    (y as f32 + 0.5 - cy) / radius,
-                );
-                let distance = dx.hypot(dy);
-                let coverage = ((1.0 - distance) * radius + 0.5).clamp(0.0, 1.0);
-                if coverage > 0.0 {
-                    visit(self, x, y, (dx, dy, distance), coverage);
-                }
-            }
-        }
-    }
-
     pub fn circle(&mut self, cx: f32, cy: f32, radius: f32, color: Color, alpha: f32) {
         let bounds = Rect {
             x: cx - radius,
@@ -371,51 +292,6 @@ impl Canvas<'_> {
             h: bottom - top + 2.0 * grow,
         };
         self.shape(bounds, color, alpha, |px, py| polygon_distance(points, px, py) - grow);
-    }
-
-    /// A polygon like [`Self::polygon`], shaded from `top` at its highest point to `bottom` at
-    /// its lowest.
-    pub fn polygon_shaded(&mut self, points: &[(f32, f32)], grow: f32, (top, bottom): (Color, Color), alpha: f32) {
-        if points.len() < 3 {
-            return;
-        }
-        let (mut left, mut high, mut right, mut low) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-        for (x, y) in points {
-            (left, high, right, low) = (left.min(*x), high.min(*y), right.max(*x), low.max(*y));
-        }
-        let bounds = Rect {
-            x: left - grow,
-            y: high - grow,
-            w: right - left + 2.0 * grow,
-            h: low - high + 2.0 * grow,
-        };
-        self.shade(
-            bounds,
-            alpha,
-            |px, py| polygon_distance(points, px, py) - grow,
-            |py| mix(top, bottom, (py - bounds.y) / bounds.h),
-        );
-    }
-
-    /// A soft light or shadow around a circle: full strength within `radius`, fading out
-    /// smoothly over `spread` pixels beyond it.
-    pub fn glow(&mut self, cx: f32, cy: f32, radius: f32, spread: f32, color: Color, alpha: f32) {
-        let reach = radius + spread;
-        #[expect(clippy::cast_possible_truncation, reason = "screen coordinates")]
-        let (left, top, right, bottom) = (
-            (cx - reach).floor() as i32,
-            (cy - reach).floor() as i32,
-            (cx + reach).ceil() as i32,
-            (cy + reach).ceil() as i32,
-        );
-        for y in top.max(0)..bottom {
-            for x in left.max(0)..right {
-                #[expect(clippy::cast_precision_loss, reason = "screen coordinates")]
-                let distance = (x as f32 + 0.5 - cx).hypot(y as f32 + 0.5 - cy);
-                let near = 1.0 - ((distance - radius) / spread.max(f32::EPSILON)).clamp(0.0, 1.0);
-                self.blend(x, y, color, alpha * near * near * (3.0 - 2.0 * near));
-            }
-        }
     }
 
     /// Fills where `distance` (negative inside) is below zero, with a one-pixel soft edge.

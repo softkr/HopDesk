@@ -1,10 +1,10 @@
 //! Connection detail view: route diagram doubling as progress indicator, primary action, details.
 
-use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Id, Pos2, RichText, Sense, Stroke, Ui, Vec2, emath::easing};
+use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Id, Pos2, RichText, Sense, Stroke, Ui, Vec2};
 
 use super::motion;
 use super::sessions::{FailureInfo, State, TRAFFIC_SAMPLES, Traffic};
-use super::theme::{Bold as _, Palette, TITLE_SIZE, bold_family, palette};
+use super::theme::{Bold as _, HEADING_SIZE, Palette, TITLE_SIZE, bold_family, palette};
 use super::widgets::{self, Icon, card};
 use crate::profile::{Profile, Protocol};
 
@@ -43,7 +43,7 @@ pub fn ui(
         ui.add_space(16.0);
 
         card(ui, |ui| {
-            widgets::card_header(ui, Icon::Route, "세션 경로", |ui| {
+            widgets::card_header(ui, "세션 경로", |ui| {
                 if let (Some(State::Connected), Some(since)) = (state, live.connected_since) {
                     uptime_label(ui, &pal, since);
                 }
@@ -87,14 +87,14 @@ pub fn ui(
             "직접 접속은 속도를 측정하지 않습니다"
         };
         card(ui, |ui| {
-            widgets::card_header(ui, Icon::Activity, "실시간 트래픽", |ui| traffic_legend(ui, &pal, traffic));
+            widgets::card_header(ui, "실시간 트래픽", |ui| traffic_legend(ui, &pal, traffic));
             ui.add_space(6.0);
             traffic_chart(ui, &pal, traffic, hint);
         });
         ui.add_space(12.0);
 
         if profile.protocol == Protocol::Vnc && !profile.is_tunneled() {
-            widgets::banner(ui, pal.danger_soft, pal.danger.gamma_multiply(0.4), |ui| {
+            widgets::banner(ui, pal.danger_soft, |ui| {
                 ui.label(RichText::new("암호화되지 않은 연결").bold().color(pal.danger));
                 ui.label(
                     RichText::new("점프 호스트나 VPN 없이 VNC로 접속하므로 화면과 키 입력이 네트워크에 그대로 보입니다.")
@@ -117,7 +117,7 @@ pub fn ui(
                             .show(ui, |ui| {
                                 ui.label(RichText::new(&text).monospace().color(pal.text_weak));
                             });
-                        if ui.add(widgets::labeled_button(Icon::Copy, "로그 복사", pal.text)).clicked() {
+                        if ui.button("로그 복사").clicked() {
                             ui.ctx().copy_text(text);
                         }
                     });
@@ -129,87 +129,71 @@ pub fn ui(
     action
 }
 
-/// Identity card: tile with the session's status dot, the name with its state on one line, and the
-/// protocol and route tags with the account and address on the next; actions on the right.
+/// The page heading, on the background rather than in a card: the name with the session's state,
+/// and under it the protocol, route, account and address on one line; actions on the right.
 fn header(ui: &mut Ui, pal: &Palette, profile: &Profile, state: Option<&State>, action: &mut Action) {
-    const TILE: f32 = 52.0;
-    /// Fits the two text rows; the tile and the actions are centered on it.
-    const HEIGHT: f32 = 56.0;
+    /// Fits the two text rows; the actions are centered on it.
+    const HEIGHT: f32 = 52.0;
     const PILL_ROOM: f32 = 170.0;
     let badge = state.map(|s| super::state_badge(pal, s));
-    card(ui, |ui| {
-        let size = Vec2::new(ui.available_width(), HEIGHT);
-        ui.allocate_ui_with_layout(size, egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let busy = state.is_some_and(State::is_active);
-            let menu = widgets::icon_button(ui, Icon::Ellipsis, 32.0).on_hover_text("더 보기");
-            egui::Popup::menu(&menu).show(|ui| {
-                ui.set_min_width(180.0);
-                if ui.add(widgets::labeled_button(Icon::Key, "호스트 키 초기화...", pal.text)).clicked() {
-                    *action = Action::ForgetKeys;
-                    ui.close();
-                }
-                ui.separator();
-                let delete = widgets::labeled_button(Icon::Trash, "연결 삭제...", pal.danger);
-                if ui
-                    .add_enabled(!busy, delete)
-                    .on_disabled_hover_text("연결 중에는 삭제할 수 없습니다")
-                    .clicked()
-                {
-                    *action = Action::Delete;
-                    ui.close();
-                }
-            });
-            let settings = widgets::quiet_button(ui, Icon::Settings, "설정", 32.0);
-            if settings.on_hover_text(super::platform::shortcut("E")).clicked() {
-                *action = Action::Edit;
+    let size = Vec2::new(ui.available_width(), HEIGHT);
+    ui.allocate_ui_with_layout(size, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        let busy = state.is_some_and(State::is_active);
+        let menu = widgets::icon_button(ui, Icon::Ellipsis, 32.0).on_hover_text("더 보기");
+        egui::Popup::menu(&menu).show(|ui| {
+            ui.set_min_width(180.0);
+            if ui.button("호스트 키 초기화...").clicked() {
+                *action = Action::ForgetKeys;
+                ui.close();
             }
+            ui.separator();
+            let delete = egui::Button::new(RichText::new("연결 삭제...").color(pal.danger));
+            if ui
+                .add_enabled(!busy, delete)
+                .on_disabled_hover_text("연결 중에는 삭제할 수 없습니다")
+                .clicked()
+            {
+                *action = Action::Delete;
+                ui.close();
+            }
+        });
+        let settings = widgets::quiet_button(ui, Icon::Settings, "설정", 32.0);
+        if settings.on_hover_text(super::platform::shortcut("E")).clicked() {
+            *action = Action::Edit;
+        }
 
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                widgets::avatar_tile(ui, TILE, &profile.name, badge.map(|(color, _)| color));
-                ui.add_space(14.0);
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 4.0;
-                    ui.horizontal(|ui| {
-                        ui.scope(|ui| {
-                            // Leave room for the state pill; a long name is cut short instead.
-                            let room = if badge.is_some() { PILL_ROOM } else { 0.0 };
-                            ui.set_max_width((ui.available_width() - room).max(80.0));
-                            ui.add(egui::Label::new(RichText::new(&profile.name).size(NAME_SIZE).bold()).truncate());
-                        });
-                        if let Some((color, label)) = badge {
-                            widgets::status_pill(ui, color, label);
-                        }
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.add_space(4.0);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.horizontal(|ui| {
+                    ui.scope(|ui| {
+                        // Leave room for the state pill; a long name is cut short instead.
+                        let room = if badge.is_some() { PILL_ROOM } else { 0.0 };
+                        ui.set_max_width((ui.available_width() - room).max(80.0));
+                        ui.add(egui::Label::new(RichText::new(&profile.name).size(HEADING_SIZE).bold()).truncate());
                     });
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        widgets::tag(ui, super::protocol_name(profile.protocol), pal.text, pal.subtle);
-                        let route = super::route_name(profile).unwrap_or("직접 접속");
-                        widgets::tag(ui, route, pal.accent, pal.accent_soft);
-                        ui.add_space(6.0);
-                        meta_line(ui, pal, profile);
-                    });
+                    if let Some((color, label)) = badge {
+                        widgets::status_pill(ui, color, label);
+                    }
                 });
+                ui.add(egui::Label::new(RichText::new(meta_line(profile)).color(pal.text_weak)).truncate());
             });
         });
     });
 }
 
-/// The connection name in the header: between a card title and the page heading.
-const NAME_SIZE: f32 = 19.0;
-
-/// `account │ host:port` in a monospace face, like the address bar of a terminal.
-fn meta_line(ui: &mut Ui, pal: &Palette, profile: &Profile) {
-    let font = FontId::monospace(13.0);
+/// `RDP · 점프 호스트 경유 · account · host:port`: what the connection is, in one line of plain text.
+fn meta_line(profile: &Profile) -> String {
+    let route = super::route_name(profile).unwrap_or("직접 접속");
     let address = format!("{}:{}", profile.target.host, profile.target.port);
     let account = account(profile);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 10.0;
-        if !account.is_empty() {
-            ui.add(egui::Label::new(RichText::new(account).font(font.clone()).color(pal.text)).truncate());
-            ui.label(RichText::new("│").font(font.clone()).color(pal.border));
-        }
-        ui.add(egui::Label::new(RichText::new(address).font(font).color(pal.text_weak)).truncate());
-    });
+    let mut parts = vec![super::protocol_name(profile.protocol), route];
+    if !account.is_empty() {
+        parts.push(&account);
+    }
+    parts.push(&address);
+    parts.join(" · ")
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -220,13 +204,11 @@ enum Node {
     Error,
 }
 
-/// `● 가동시간 01:02:03`: how long the session has been up, ticking once a second.
+/// `가동시간 01:02:03`: how long the session has been up, ticking once a second.
 fn uptime_label(ui: &mut Ui, pal: &Palette, since: std::time::Instant) {
     let elapsed = since.elapsed();
-    ui.label(RichText::new(format_uptime(elapsed)).font(FontId::monospace(13.0)).color(pal.text));
+    ui.label(RichText::new(format_uptime(elapsed)).small().color(pal.text));
     ui.label(RichText::new("가동시간").small().color(pal.text_weak));
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
-    ui.painter().circle_filled(rect.center(), 3.5, pal.success);
     let to_next_second = 1.0 - f64::from(elapsed.subsec_millis()) / 1000.0;
     ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(to_next_second));
 }
@@ -249,14 +231,14 @@ fn traffic_legend(ui: &mut Ui, pal: &Palette, traffic: &Traffic) {
     let peak = traffic_peak(traffic);
     ui.spacing_mut().item_spacing.x = 6.0;
     if peak > 0.0 {
-        ui.label(RichText::new(format!("최대 {}", format_rate(peak))).font(FontId::monospace(11.5)).color(pal.text_weak))
+        ui.label(RichText::new(format!("최대 {}", format_rate(peak))).small().color(pal.text_weak))
             .on_hover_text("최근 1분 중 최고 속도");
         ui.add_space(12.0);
     }
-    let rates = [("업로드", latest.map(|(_, up)| up), pal.text_weak), ("다운로드", latest.map(|(down, _)| down), pal.accent)];
+    let rates = [("업로드", latest.map(|(_, up)| up), pal.text_weak), ("다운로드", latest.map(|(down, _)| down), pal.text)];
     for (label, rate, color) in rates {
         let value = rate.map_or_else(|| "—".to_owned(), format_rate);
-        ui.label(RichText::new(value).font(FontId::monospace(13.0)).color(pal.text));
+        ui.label(RichText::new(value).small().color(pal.text));
         ui.label(RichText::new(label).small().color(pal.text_weak));
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
         ui.painter().circle_filled(rect.center(), 3.5, color);
@@ -264,8 +246,8 @@ fn traffic_legend(ui: &mut Ui, pal: &Palette, traffic: &Traffic) {
     }
 }
 
-/// Download and upload over the last minute on one scale. Download is the filled series in the
-/// accent color, upload a plain line. Without any traffic yet, `hint` says why.
+/// Download and upload over the last minute on one scale, in neutral ink (the accent is for
+/// controls): download is the filled series, upload a plain weaker line. Without any traffic yet, `hint` says why.
 fn traffic_chart(ui: &mut Ui, pal: &Palette, traffic: &Traffic, hint: &str) {
     const HEIGHT: f32 = 44.0;
     let peak = traffic_peak(traffic);
@@ -294,10 +276,10 @@ fn traffic_chart(ui: &mut Ui, pal: &Palette, traffic: &Traffic, hint: &str) {
     // The area under the download line, one quad per step (a single polygon would not be convex).
     for pair in down_line.windows(2) {
         let quad = vec![pair[0], pair[1], Pos2::new(pair[1].x, rect.bottom()), Pos2::new(pair[0].x, rect.bottom())];
-        painter.add(egui::Shape::convex_polygon(quad, pal.accent.gamma_multiply(0.14), Stroke::NONE));
+        painter.add(egui::Shape::convex_polygon(quad, pal.text.gamma_multiply(0.08), Stroke::NONE));
     }
-    painter.add(egui::Shape::line(up_line, Stroke::new(1.5, up_color)));
-    painter.add(egui::Shape::line(down_line, Stroke::new(2.0, pal.accent)));
+    painter.add(egui::Shape::line(up_line, Stroke::new(1.0, up_color)));
+    painter.add(egui::Shape::line(down_line, Stroke::new(1.5, pal.text)));
 }
 
 /// A round trip in milliseconds: one decimal below 10 ms, whole numbers above.
@@ -333,7 +315,8 @@ struct Stop {
 }
 
 /// The route diagram, doubling as the progress indicator: a tile per stop (this device, the jump
-/// host or VPN, the target) joined by links labeled with what runs over them.
+/// host or VPN, the target) joined by links labeled with what runs over them. Once the
+/// session is up it stands still.
 fn route(ui: &mut Ui, pal: &Palette, profile: &Profile, state: Option<&State>, latency: Option<std::time::Duration>) {
     use Node::*;
     let (mut nodes, mut links) = match state {
@@ -405,7 +388,7 @@ fn route(ui: &mut Ui, pal: &Palette, profile: &Profile, state: Option<&State>, l
     // Colors ease from step to step. Keyed per connection, so switching connections does not animate.
     let anim = |part: &str, i: usize| Id::unique(("route", profile.id, part, i));
     let ease = |part: &str, i: usize, target: Color32| motion::color(&ctx, anim(part, i), target, motion::BASE);
-    let mono = FontId::monospace(11.5);
+    let label_font = FontId::proportional(12.0);
 
     for (i, link) in links.iter().take(node_count - 1).enumerate() {
         let a = Pos2::new(xs[i] + TILE / 2.0 + LINK_GAP, cy);
@@ -439,16 +422,10 @@ fn route(ui: &mut Ui, pal: &Palette, profile: &Profile, state: Option<&State>, l
         painter.line_segment([b, b + Vec2::new(-6.0, -5.0)], Stroke::new(2.0, c));
         painter.line_segment([b, b + Vec2::new(-6.0, 5.0)], Stroke::new(2.0, c));
 
-        // What runs over the link, on a chip below it.
-        let (text_color, fill, stroke) = match link {
-            Idle => (pal.text_weak, pal.bg, pal.border),
-            Error => (pal.danger, pal.danger_soft, pal.danger.gamma_multiply(0.4)),
-            _ => (c, c.gamma_multiply(0.1), c.gamma_multiply(0.35)),
-        };
-        let label = &link_labels[i];
-        let size = widgets::tag_size(ui, label, &mono);
-        let chip = egui::Rect::from_center_size(Pos2::new((a.x + b.x) / 2.0, cy + 20.0), size);
-        widgets::paint_tag(ui, chip, label, mono.clone(), ease("link_text", i, text_color), ease("link_fill", i, fill), ease("link_stroke", i, stroke));
+        // What runs over the link, written below it.
+        let text_color = if *link == Error { pal.danger } else { pal.text_weak };
+        let at = Pos2::new((a.x + b.x) / 2.0, cy + 16.0);
+        painter.text(at, Align2::CENTER_CENTER, &link_labels[i], label_font.clone(), ease("link_text", i, text_color));
     }
 
     for (i, node) in nodes.iter().take(node_count).enumerate() {
@@ -468,7 +445,6 @@ fn route(ui: &mut Ui, pal: &Palette, profile: &Profile, state: Option<&State>, l
         };
         let (fill, border, icon_color) = (ease("fill", i, fill), ease("ring", i, border), ease("icon", i, icon_color));
         let radius = CornerRadius::same(TILE_RADIUS);
-        painter.add(egui::epaint::Shadow { offset: [0, 2], blur: 10, spread: 0, color: Color32::from_black_alpha(14) }.as_shape(tile, radius));
         if *node == Active {
             animating = true;
             let pulse = ((time * 3.0).sin() as f32 + 1.0) / 2.0;
@@ -478,20 +454,15 @@ fn route(ui: &mut Ui, pal: &Palette, profile: &Profile, state: Option<&State>, l
         }
         painter.rect(tile, radius, fill, Stroke::new(1.5, border), egui::StrokeKind::Inside);
         widgets::paint_icon(ui, stop.icon, center, NODE_ICON, icon_color);
-        // The step's result pops in as a badge on the tile's corner.
-        let badge = motion::pop(&ctx, anim("badge", i), matches!(node, Done | Error), motion::SLOW);
+        // A failed step gets a badge on the tile's corner; a finished one is told by its link's color.
+        let badge = motion::pop(&ctx, anim("badge", i), *node == Error, motion::SLOW);
         if badge > 0.0 {
             let bc = tile.right_top() + Vec2::new(-3.0, 3.0);
-            let badge_color = if *node == Error { pal.danger } else { pal.success };
-            painter.circle(bc, BADGE_RADIUS * badge, badge_color, Stroke::new(2.0, pal.surface));
-            match node {
-                Done => widgets::paint_icon_scaled(ui, Icon::Check, bc, BADGE_ICON, badge, Color32::WHITE),
-                Error => {
-                    let font = FontId::new(11.0 * badge, bold_family());
-                    painter.text(bc, Align2::CENTER_CENTER, "!", font, Color32::WHITE);
-                }
-                // Fading out after a dismiss: the disc alone.
-                _ => {}
+            painter.circle(bc, BADGE_RADIUS * badge, pal.danger, Stroke::new(2.0, pal.surface));
+            // Fading out after a dismiss: the disc alone.
+            if *node == Error {
+                let font = FontId::new(11.0 * badge, bold_family());
+                painter.text(bc, Align2::CENTER_CENTER, "!", font, Color32::WHITE);
             }
         }
 
@@ -499,157 +470,19 @@ fn route(ui: &mut Ui, pal: &Palette, profile: &Profile, state: Option<&State>, l
         painter.text(Pos2::new(center.x, y), Align2::CENTER_CENTER, &stop.title, FontId::new(13.5, bold_family()), pal.text);
     }
 
-    // A connection that succeeds on screen gets a light running the route once and a ring blooming
-    // out of the destination; after that (or right away for a session found connected), packets of
-    // light keep flowing along the links while the session is up.
-    let connected_at = motion::changed_at(&ctx, anim("connected", 0), connected);
-    if connected && motion::enabled(&ctx) && motion::travel() > 0.0 {
-        let intro = SWEEP_SECS + BLOOM_SECS;
-        let elapsed = motion::linear_since(&ctx, connected_at, intro) * intro;
-        if elapsed < intro {
-            let head = easing::sin_in_out((elapsed / SWEEP_SECS).min(1.0));
-            let bloom = ((elapsed - SWEEP_SECS) / BLOOM_SECS).clamp(0.0, 1.0);
-            let last = egui::Rect::from_center_size(Pos2::new(xs[node_count - 1], cy), Vec2::splat(TILE));
-            paint_sweep(&painter, &sweep_path(&xs, cy, TILE / 2.0 + 8.0), head, bloom, last, pal.success);
-        } else {
-            let shown = ((time - connected_at - f64::from(intro)) as f32 / SIGNAL_FADE_IN).min(1.0);
-            paint_signal(&painter, &xs, cy, TILE / 2.0 + LINK_GAP, time, shown, pal.success);
-            // The only animation that runs for as long as a session: capped at a modest frame
-            // rate, and stopped while the window is hidden, minimized or covered.
-            if ctx.input(|i| i.viewport().visible()) != Some(false) {
-                ctx.request_repaint_after(SIGNAL_FRAME);
-            }
-        }
-    }
-
     if animating {
         ui.ctx().request_repaint();
     }
 }
 
-/// How long the "connected" light takes to run the route, and the ring blooming after it.
-const SWEEP_SECS: f32 = 1.4;
-const BLOOM_SECS: f32 = 0.45;
-/// The signal flowing while connected: how it appears after the sweep, and its frame interval.
-const SIGNAL_FADE_IN: f32 = 0.5;
-const SIGNAL_FRAME: std::time::Duration = std::time::Duration::from_millis(33);
-
-/// Packets of light flowing along each link toward the destination, fading in where a link leaves
-/// a node and out at its arrow. `time` drives the flow; `opacity` fades the whole signal in.
-fn paint_signal(painter: &egui::Painter, xs: &[f32], cy: f32, edge_gap: f32, time: f64, opacity: f32, color: Color32) {
-    const SPEED: f64 = 60.0;
-    const SPACING: f32 = 80.0;
-    const EDGE: f32 = 20.0;
-    const TAIL: f32 = 16.0;
-    const TAIL_SAMPLES: usize = 8;
-    // f64 keeps the phase exact in sessions that last for days.
-    let phase = (time * SPEED % f64::from(SPACING)) as f32;
-    let core = color.lerp_to_gamma(Color32::WHITE, 0.6);
-    for pair in xs.windows(2) {
-        // From where the link leaves a tile to just before the arrow head.
-        let (start, end) = (pair[0] + edge_gap, pair[1] - edge_gap - 6.0);
-        let len = end - start;
-        let mut d = phase - SPACING;
-        while d < len {
-            let edge = (d.min(len - d) / EDGE).clamp(0.0, 1.0);
-            if d > 0.0 && edge > 0.0 {
-                let alpha = edge * opacity;
-                let tip = Pos2::new(start + d, cy);
-                for k in 0..TAIL_SAMPLES {
-                    let f = k as f32 / TAIL_SAMPLES as f32;
-                    let x0 = (tip.x - TAIL * (1.0 - f)).max(start);
-                    let x1 = (tip.x - TAIL * (1.0 - (k + 1) as f32 / TAIL_SAMPLES as f32)).max(start);
-                    painter.line_segment([Pos2::new(x0, cy), Pos2::new(x1, cy)], Stroke::new(2.5, core.gamma_multiply(f * f * alpha)));
-                }
-                paint_spark(painter, tip, 0.7, alpha, color);
-            }
-            d += SPACING;
-        }
-    }
-}
-
-/// The glowing head of a light: soft halos in `color` around a bright core. `scale` sizes it.
-fn paint_spark(painter: &egui::Painter, tip: Pos2, scale: f32, alpha: f32, color: Color32) {
-    for (radius, strength) in [(12.0, 0.12), (8.0, 0.22), (5.5, 0.45)] {
-        painter.circle_filled(tip, radius * scale, color.gamma_multiply(strength * alpha));
-    }
-    painter.circle_filled(tip, 3.0 * scale, color.lerp_to_gamma(Color32::WHITE, 0.6).gamma_multiply(alpha));
-}
-
-/// The route traced by the "connected" light, on circles around the tiles: once around the first,
-/// along each link, over the top of a middle one, and once around the last. Angles grow clockwise
-/// on screen (y points down), starting at the right.
-fn sweep_path(xs: &[f32], cy: f32, r: f32) -> Vec<Pos2> {
-    const STEPS_PER_TURN: f32 = 48.0;
-    let mut path = Vec::new();
-    let last = xs.len() - 1;
-    for (i, &x) in xs.iter().enumerate() {
-        let (from, turns) = match i {
-            0 => (0.0, 1.0),
-            i if i == last => (std::f32::consts::PI, 1.0),
-            _ => (std::f32::consts::PI, 0.5),
-        };
-        let steps = (STEPS_PER_TURN * turns) as usize;
-        for k in 0..=steps {
-            let a = from + std::f32::consts::TAU * turns * k as f32 / steps as f32;
-            path.push(Pos2::new(x + r * a.cos(), cy + r * a.sin()));
-        }
-    }
-    path
-}
-
-/// A comet of light at `head` (0..1 along `path`) with a fading tail. As it fades (`bloom` 0..1),
-/// an outline grows out of the destination tile `last`.
-fn paint_sweep(painter: &egui::Painter, path: &[Pos2], head: f32, bloom: f32, last: egui::Rect, color: Color32) {
-    const TAIL: f32 = 70.0;
-    const TAIL_SAMPLES: usize = 24;
-    const BLOOM_GROWTH: f32 = 12.0;
-    let lengths: Vec<f32> = std::iter::once(0.0)
-        .chain(path.windows(2).scan(0.0, |total, w| {
-            *total += w[0].distance(w[1]);
-            Some(*total)
-        }))
-        .collect();
-    let total = lengths[lengths.len() - 1];
-    let at = |s: f32| {
-        let s = s.clamp(0.0, total);
-        let i = lengths.partition_point(|&l| l < s).clamp(1, path.len() - 1);
-        let (l0, l1) = (lengths[i - 1], lengths[i]);
-        let f = if l1 > l0 { (s - l0) / (l1 - l0) } else { 0.0 };
-        path[i - 1].lerp(path[i], f)
-    };
-
-    // Two layers read as light on both themes: a soft halo wider than the line (visible against a
-    // light card) and a bright streak on it (visible against a dark one).
-    let fade = 1.0 - bloom;
-    let core = color.lerp_to_gamma(Color32::WHITE, 0.6);
-    let s = head * total;
-    let mut prev = at(s - TAIL);
-    for k in 1..=TAIL_SAMPLES {
-        let f = k as f32 / TAIL_SAMPLES as f32;
-        let p = at(s - TAIL * (1.0 - f));
-        let strength = f * f * fade;
-        painter.line_segment([prev, p], Stroke::new(2.0 + 7.0 * f, color.gamma_multiply(0.22 * strength)));
-        painter.line_segment([prev, p], Stroke::new(1.0 + 1.5 * f, core.gamma_multiply(strength)));
-        prev = p;
-    }
-    paint_spark(painter, at(s), 1.0, fade, color);
-    if bloom > 0.0 {
-        let grow = 2.0 + BLOOM_GROWTH * easing::cubic_out(bloom);
-        let stroke = Stroke::new(2.0, color.gamma_multiply(0.6 * (1.0 - bloom)));
-        painter.rect_stroke(last.expand(grow), CornerRadius::same(TILE_RADIUS + grow as u8), stroke, egui::StrokeKind::Outside);
-    }
-}
-
 /// Route diagram geometry: the stop tiles, the gap between a tile and its links, the icon in a
-/// tile and the result badge on its corner.
+/// tile and the failure badge on its corner.
 const DIAGRAM_HEIGHT: f32 = 102.0;
 const TILE: f32 = 56.0;
-const TILE_RADIUS: u8 = 16;
+const TILE_RADIUS: u8 = 12;
 const LINK_GAP: f32 = 12.0;
 const NODE_ICON: f32 = 26.0;
 const BADGE_RADIUS: f32 = 9.0;
-const BADGE_ICON: f32 = 12.0;
 
 /// Idle, connecting and connected share one height so the cards below do not jump between states.
 const STATUS_HEIGHT: f32 = 50.0;
@@ -671,7 +504,7 @@ fn status_area(ui: &mut Ui, pal: &Palette, protocol: Protocol, connecting: &str,
     match state {
         None => {
             ui.allocate_ui_with_layout(size, egui::Layout::top_down(egui::Align::Center), |ui| {
-                if widgets::hero_button(ui, Icon::Plug, "연결", Some("↵ Enter"), 260.0).clicked() {
+                if widgets::hero_button(ui, "연결", Some("↵ Enter"), 200.0).clicked() {
                     *action = Action::Connect;
                 }
             });
@@ -685,16 +518,13 @@ fn status_area(ui: &mut Ui, pal: &Palette, protocol: Protocol, connecting: &str,
             row(
                 ui,
                 &mut |ui| {
-                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-                    ui.painter().circle_filled(rect.center(), 4.0, pal.success);
-                    ui.add_space(4.0);
-                    ui.label(RichText::new(format!("{window} 창이 열려 있습니다")).color(pal.text));
+                    ui.label(RichText::new(format!("{window} 창이 열려 있습니다")).color(pal.text_weak));
                 },
                 &mut |ui| {
-                    if ui.add(widgets::danger_outline_button(pal, Icon::Power, "연결 끊기")).clicked() {
+                    if ui.add(widgets::danger_outline_button(pal, "연결 끊기")).clicked() {
                         *action = Action::Cancel;
                     }
-                    if ui.add(widgets::outline_button(pal, Icon::Refresh, "재연결")).clicked() {
+                    if ui.add(widgets::outline_button(pal, "재연결")).clicked() {
                         *action = Action::Reconnect;
                     }
                 },
@@ -714,7 +544,7 @@ fn status_area(ui: &mut Ui, pal: &Palette, protocol: Protocol, connecting: &str,
                     ui.label(RichText::new(&text).color(pal.text));
                 },
                 &mut |ui| {
-                    if ui.add(widgets::outline_button(pal, Icon::Close, "취소")).clicked() {
+                    if ui.add(widgets::outline_button(pal, "취소")).clicked() {
                         *action = Action::Cancel;
                     }
                 },
@@ -724,11 +554,8 @@ fn status_area(ui: &mut Ui, pal: &Palette, protocol: Protocol, connecting: &str,
 }
 
 fn failure(ui: &mut Ui, pal: &Palette, info: &FailureInfo, action: &mut Action) {
-    widgets::banner(ui, pal.danger_soft, pal.danger.gamma_multiply(0.4), |ui| {
-        ui.horizontal(|ui| {
-            ui.add(Icon::Alert.image(widgets::ICON_MD, pal.danger));
-            ui.label(RichText::new(&info.title).bold().size(TITLE_SIZE).color(pal.danger));
-        });
+    widgets::banner(ui, pal.danger_soft, |ui| {
+        ui.label(RichText::new(&info.title).bold().size(TITLE_SIZE).color(pal.danger));
         ui.label(RichText::new(&info.hint).color(pal.text));
         ui.add_space(4.0);
         ui.horizontal(|ui| {
@@ -775,29 +602,6 @@ fn account(profile: &Profile) -> String {
 
 #[cfg(test)]
 mod tests {
-    use eframe::egui::Pos2;
-
-    use super::sweep_path;
-
-    fn near(a: Pos2, b: Pos2) -> bool {
-        a.distance(b) < 0.01
-    }
-
-    #[test]
-    fn the_sweep_circles_the_ends_and_crosses_over_the_middle() {
-        let (xs, cy, r) = ([100.0, 300.0, 500.0], 50.0, 20.0);
-        let path = sweep_path(&xs, cy, r);
-        assert!(near(path[0], Pos2::new(120.0, 50.0)), "starts right of the first node");
-        assert!(path.iter().any(|p| near(*p, Pos2::new(100.0, 70.0))), "goes around the first node");
-        assert!(path.iter().any(|p| near(*p, Pos2::new(300.0, 30.0))), "crosses over the middle node");
-        assert!(!path.iter().any(|p| near(*p, Pos2::new(300.0, 70.0))), "not under it");
-        assert!(path.iter().any(|p| near(*p, Pos2::new(520.0, 50.0))), "goes around the last node");
-        assert!(near(path[path.len() - 1], Pos2::new(480.0, 50.0)), "ends where it reached the last node");
-        // The only long steps are the links between rings.
-        let jumps = path.windows(2).filter(|w| w[0].distance(w[1]) > 5.0).count();
-        assert_eq!(jumps, 2);
-    }
-
     #[test]
     fn uptime_reads_as_a_clock() {
         use std::time::Duration;
@@ -819,12 +623,5 @@ mod tests {
         assert_eq!(super::format_rate(320_400.0), "320 kbps");
         assert_eq!(super::format_rate(24_540_000.0), "24.5 Mbps");
         assert_eq!(super::format_rate(1_250_000_000.0), "1.25 Gbps");
-    }
-
-    #[test]
-    fn a_direct_route_circles_both_nodes() {
-        let path = sweep_path(&[100.0, 500.0], 50.0, 20.0);
-        assert!(path.iter().any(|p| near(*p, Pos2::new(520.0, 50.0))));
-        assert_eq!(path.windows(2).filter(|w| w[0].distance(w[1]) > 5.0).count(), 1);
     }
 }

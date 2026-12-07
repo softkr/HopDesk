@@ -1,4 +1,4 @@
-//! The assistant over the session: a character, its speech bubble and a message box in the
+//! The assistant over the session: a round button, its speech bubble and a message box in the
 //! window's bottom right corner, plus markers where the AI points (docs/ai-computer-use-plan.md
 //! §4). It is drawn on the local window only; the session and the model never see it.
 
@@ -23,11 +23,10 @@ const FONT: f32 = 14.0;
 const SMALL_FONT: f32 = 12.0;
 const INPUT_HEIGHT: f32 = 40.0;
 const BUTTON_HEIGHT: f32 = 30.0;
-/// The icon in a capsule button.
-const BUTTON_ICON: f32 = 14.0;
-/// Corner radius of the glass panel, and of a message bubble.
-const RADIUS: f32 = 20.0;
-const BUBBLE_RADIUS: f32 = 15.0;
+/// Corner radius of the glass panel, of a message bubble and of a button.
+const RADIUS: f32 = 14.0;
+const BUBBLE_RADIUS: f32 = 12.0;
+const BUTTON_RADIUS: f32 = 8.0;
 /// Space inside a message bubble beside its text.
 const BUBBLE_PAD: f32 = 11.0;
 /// Lines of conversation the panel shows at most, and at least where the window is small;
@@ -42,14 +41,8 @@ const MAX_MESSAGES: usize = 30;
 /// seconds.
 const GLIDE: f32 = 0.22;
 const RIPPLE: f32 = 0.45;
-/// How long the character takes to grow when the pointer comes over it, in seconds; how fast its
-/// galaxy turns meanwhile, in radians a second; and the most it turns between two frames, in
-/// seconds, so it does not jump after standing still.
+/// How long the character takes to darken when the pointer comes over it, in seconds.
 const HOVER: f32 = 0.2;
-const HOVER_SPIN: f32 = 0.9;
-const MAX_SPIN_STEP: f32 = 0.05;
-/// Faint rings that together make the soft glow around the character under the pointer.
-const HOVER_GLOW_LAYERS: u8 = 7;
 /// The AI's pointer: the spine of an arrow in points, which is drawn grown by `ARROW_ROUND`
 /// (rounding its corners) inside a white edge `ARROW_EDGE` wide.
 const ARROW: [(f32, f32); 7] = [
@@ -61,15 +54,11 @@ const ARROW: [(f32, f32); 7] = [
     (6.6, 11.5),
     (11.8, 11.5),
 ];
-/// The arrow's color, and its tag's and ripple's: the system indigo, which stands out on light
-/// and dark screens alike and is not taken for the person's black pointer.
-const ARROW_COLOR: Color = 0x5e_5c_e6;
+/// The arrow's color, and its ripple's: the app's accent, one flat color, which stands out on
+/// light and dark screens alike and is not taken for the person's black or white pointer.
+const ARROW_COLOR: Color = 0x00_71_e3;
 const ARROW_ROUND: f32 = 0.7;
 const ARROW_EDGE: f32 = 1.25;
-/// The arrow and its tag are their color lightened at the top and darkened at the bottom by
-/// these shares, which gives them some depth.
-const ARROW_LIGHTEN: f32 = 0.3;
-const ARROW_DARKEN: f32 = 0.14;
 /// The shadow under the arrow: faint layers, each this much wider (points) than the last.
 const ARROW_SHADOW_LAYERS: u8 = 10;
 const ARROW_SHADOW_STEP: f32 = 0.5;
@@ -196,14 +185,11 @@ pub(super) struct Overlay {
     visibility: f32,
     /// A fade under way: the visibility it began at, and when (set at the next paint).
     fade: Option<(f32, Option<f32>)>,
-    /// The pointer is over the character, and how far it has risen for that, from 0 to 1.
+    /// The pointer is over the character, and how far it has darkened for that, from 0 to 1.
     hovered: bool,
     hover: f32,
-    /// A rise under way: the hover it began at, and when (set at the next paint).
+    /// A change of that under way: the hover it began at, and when (set at the next paint).
     rise: Option<(f32, Option<f32>)>,
-    /// How far the galaxy in the character has turned, in radians, and when it last turned.
-    spin: f32,
-    spun_at: Option<f32>,
 }
 
 /// The AI's pointer on the session: where it goes, where it set out from (session pixels), since
@@ -272,8 +258,6 @@ impl Overlay {
             hovered: false,
             hover: 0.0,
             rise: None,
-            spin: 0.0,
-            spun_at: None,
         }
     }
 
@@ -319,7 +303,6 @@ impl Overlay {
     pub(super) fn animating(&self) -> bool {
         matches!(self.state, State::Thinking | State::Acting)
             || self.fade.is_some()
-            || self.hovered
             || self.rise.is_some()
             || self.pointer.as_ref().is_some_and(|pointer| pointer.moving(self.time))
     }
@@ -334,7 +317,7 @@ impl Overlay {
         true
     }
 
-    /// Brings the character's rise and its galaxy's turn up to the current time.
+    /// Brings the character's hover up to the current time.
     fn advance_avatar(&mut self) {
         let target = if self.hovered { 1.0 } else { 0.0 };
         if let Some((from, start)) = &mut self.rise {
@@ -344,11 +327,6 @@ impl Overlay {
                 self.rise = None;
             }
         }
-        let step = self
-            .spun_at
-            .map_or(0.0, |at| (self.time - at).clamp(0.0, MAX_SPIN_STEP));
-        self.spun_at = Some(self.time);
-        self.spin += step * (palette(self.state).1 + HOVER_SPIN * self.hover);
     }
 
     pub(super) fn input_is_empty(&self) -> bool {
@@ -500,7 +478,8 @@ impl Overlay {
             pointer.since.get_or_insert(self.time);
         }
         self.paint_markers(&mut canvas, w, h);
-        if self.state == State::Acting {
+        // With the bubble open, its own state line and stop button say the same.
+        if self.state == State::Acting && !self.expanded {
             self.paint_badge(&mut canvas, w);
         }
 
@@ -640,7 +619,7 @@ impl Overlay {
         let proposal_height = if proposal.is_empty() {
             0.0
         } else {
-            small_line + 6.0 * s + proposal.len() as f32 * line + 6.0 * s
+            small_line + 10.0 * s + proposal.len() as f32 * line + 6.0 * s
         };
         let buttons_height = if buttons.is_empty() {
             0.0
@@ -680,17 +659,9 @@ impl Overlay {
         let left = rect.x + PADDING * s;
         let right = rect.x + rect.w - PADDING * s;
         let mut y = rect.y + 10.0 * s;
-        canvas.icon(
-            Glyph::Sparkles,
-            left + 6.5 * s,
-            y + small_line / 2.0,
-            13.0 * s,
-            theme.accent,
-            1.0,
-        );
         text.draw(
             canvas,
-            left + 18.0 * s,
+            left,
             y,
             "HopDesk AI",
             SMALL_FONT * s,
@@ -812,23 +783,15 @@ impl Overlay {
         }
         if !proposal.is_empty() {
             y += 6.0 * s;
-            canvas.icon(
-                Glyph::Zap,
-                left + 6.5 * s,
-                y + small_line / 2.0,
-                13.0 * s,
-                theme.orange,
-                1.0,
-            );
             text.draw(
                 canvas,
-                left + 18.0 * s,
+                left,
                 y,
                 "실행할 동작",
                 SMALL_FONT * s,
                 theme.orange,
             );
-            y += small_line;
+            y += small_line + 4.0 * s;
             for (first, placed, line_text) in &proposal {
                 if let Some(index) = first {
                     // Orange where it acts at a place marked on the session; grey otherwise.
@@ -845,16 +808,14 @@ impl Overlay {
             }
         }
 
-        // Capsule buttons from the right, the default one first; the keys are named on the left.
+        // Buttons from the right, the default one first; the keys are named on the left.
         let button_y = rect.y + rect.h - PADDING * s - BUTTON_HEIGHT * s;
         let mut button_right = right;
         for (index, (label, hit)) in buttons.iter().enumerate() {
-            // An icon before the label: its width, and the gap after it.
-            let icon_room = BUTTON_ICON * s + 6.0 * s;
             let button = Rect {
-                x: button_right - text.width(label, FONT * s) - 30.0 * s - icon_room,
+                x: button_right - text.width(label, FONT * s) - 32.0 * s,
                 y: button_y,
-                w: text.width(label, FONT * s) + 30.0 * s + icon_room,
+                w: text.width(label, FONT * s) + 32.0 * s,
                 h: BUTTON_HEIGHT * s,
             };
             let primary = index == 0 && *hit == Hit::Approve;
@@ -868,24 +829,16 @@ impl Overlay {
                 theme.label
             };
             if primary {
-                canvas.round_rect(button, button.h / 2.0, theme.accent, 1.0);
+                canvas.round_rect(button, BUTTON_RADIUS * s, theme.accent, 1.0);
             } else if lone_stop {
-                canvas.round_rect(button, button.h / 2.0, theme.red, theme.tint);
+                canvas.round_rect(button, BUTTON_RADIUS * s, theme.red, theme.tint);
             } else {
-                canvas.round_rect(button, button.h / 2.0, theme.label, theme.fill + 0.04);
+                canvas.round_rect(button, BUTTON_RADIUS * s, theme.label, theme.fill + 0.04);
             }
             let label_y = button.y + (button.h - line) / 2.0 + 2.0 * s;
-            canvas.icon(
-                button_glyph(*hit),
-                button.x + 14.0 * s + BUTTON_ICON * s / 2.0,
-                button.y + button.h / 2.0,
-                BUTTON_ICON * s,
-                ink,
-                1.0,
-            );
             text.draw(
                 canvas,
-                button.x + 14.0 * s + icon_room,
+                button.x + 16.0 * s,
                 label_y,
                 label,
                 FONT * s,
@@ -999,51 +952,34 @@ impl Overlay {
         );
     }
 
-    /// The character: a glass orb, graphite over silver, with a wave of light in the state's
-    /// colors across it that flows while it works; under the pointer it rises and glows, and
-    /// its wave flows.
+    /// The character: a round glass button with a glyph for what the AI is doing, in that
+    /// state's color, which pulses while it works; under the pointer the button darkens.
     fn paint_avatar(&self, canvas: &mut Canvas<'_>, rect: Rect) {
         let s = self.scale;
         let theme = self.theme();
-        let (colors, speed) = palette(self.state);
-        let lift = self.hover * self.hover * (3.0 - 2.0 * self.hover);
-        let (cx, cy, r) = (
-            rect.x + rect.w / 2.0,
-            rect.y + rect.h / 2.0,
-            rect.w / 2.0 - (3.0 - 1.5 * lift) * s,
-        );
-        // A glow that breathes while it works and grows under the pointer, then the marble on
-        // its shadow.
-        let breath = if speed > 0.0 {
-            0.5 + 0.5 * (self.time * 3.0).sin()
+        let hover = self.hover * self.hover * (3.0 - 2.0 * self.hover);
+        let button = Rect {
+            x: rect.x + 3.0 * s,
+            y: rect.y + 3.0 * s,
+            w: rect.w - 6.0 * s,
+            h: rect.h - 6.0 * s,
+        };
+        self.paint_glass(canvas, button, button.h / 2.0);
+        canvas.round_rect(button, button.h / 2.0, theme.label, theme.fill * hover);
+        let (glyph, color) = match self.state {
+            State::Idle => (Glyph::Pointer, theme.secondary),
+            State::Thinking | State::Acting => (Glyph::Pointer, theme.accent),
+            State::Approval => (Glyph::Check, theme.orange),
+            State::TakenOver => (Glyph::Hand, theme.secondary),
+        };
+        let alpha = if matches!(self.state, State::Thinking | State::Acting) {
+            0.7 + 0.3 * (self.time * 3.0).sin()
         } else {
-            0.4
+            1.0
         };
-        for layer in 1..=HOVER_GLOW_LAYERS {
-            let reach = f32::from(layer) * 1.4 * lift * s;
-            canvas.circle(cx, cy, r + reach, colors[0], 0.045 * lift);
-        }
-        canvas.glow(cx, cy, r - 1.0 * s, (7.0 + 3.0 * breath) * s, colors[0], 0.3 + 0.2 * breath);
-        canvas.glow(cx, cy + (2.5 + 1.5 * lift) * s, r - 4.0 * s, 10.0 * s, BLACK, 0.4 + 0.06 * lift);
-        canvas.orb(cx, cy, r, colors, self.spin);
-        canvas.ring(cx, cy, r - 0.5 * s, 1.0 * s, WHITE, 0.3 + 0.15 * lift);
-        // What it is doing, in the middle, stepping back under the pointer to show the wave;
-        // waiting and thinking show the wave alone.
-        let glyph = match self.state {
-            State::Idle | State::Thinking => None,
-            State::Acting => Some(Glyph::Pointer),
-            State::Approval => Some(Glyph::Check),
-            State::TakenOver => Some(Glyph::Hand),
-        };
-        if let Some(glyph) = glyph {
-            // A shadow under it: half of it lies on the orb's silver.
-            let alpha = 1.0 - 0.8 * lift;
-            canvas.icon(glyph, cx, cy + 1.0 * s, r * 0.85, BLACK, 0.45 * alpha);
-            canvas.icon(glyph, cx, cy, r * 0.85, WHITE, 0.95 * alpha);
-        }
+        canvas.icon(glyph, rect.x + rect.w / 2.0, rect.y + rect.h / 2.0, button.w * 0.44, color, alpha);
         let (dot_x, dot_y) = (rect.x + rect.w - 8.0 * s, rect.y + 8.0 * s);
-        // Something unread; an approval needs no dot, as it opens the bubble and the character
-        // already turns orange.
+        // Something unread; an approval needs no dot, as it opens the bubble.
         if self.unread {
             canvas.circle(dot_x, dot_y, 7.0 * s, WHITE, 1.0);
             canvas.circle(dot_x, dot_y, 5.0 * s, theme.accent, 1.0);
@@ -1084,8 +1020,8 @@ impl Overlay {
         }
     }
 
-    /// The AI's pointer as an arrow whose tip is at (`x`, `y`), tagged "AI" so it is not taken
-    /// for the person's; `ripple` (0 to 1) spreads a ring from the tip after a click.
+    /// The AI's pointer as an arrow in the accent color whose tip is at (`x`, `y`); `ripple`
+    /// (0 to 1) spreads a ring from the tip after a click.
     fn paint_pointer(&self, canvas: &mut Canvas<'_>, (x, y): (f32, f32), ripple: Option<f32>) {
         let s = self.scale;
         let color = ARROW_COLOR;
@@ -1102,33 +1038,8 @@ impl Overlay {
             let grow = ARROW_ROUND + ARROW_EDGE + f32::from(layer) * ARROW_SHADOW_STEP;
             canvas.polygon(&arrow(0.2, 1.6), grow * s, BLACK, ARROW_SHADOW_ALPHA);
         }
-        let shades = (mix(color, WHITE, ARROW_LIGHTEN), mix(color, BLACK, ARROW_DARKEN));
         canvas.polygon(&arrow(0.0, 0.0), (ARROW_ROUND + ARROW_EDGE) * s, WHITE, 1.0);
-        canvas.polygon_shaded(&arrow(0.0, 0.0), ARROW_ROUND * s, shades, 1.0);
-        let Some(text) = &self.text else { return };
-        let size = 7.5 * s;
-        let tag = Rect {
-            x: x + 13.0 * s,
-            y: y + 18.0 * s,
-            w: text.width("AI", size) + 9.0 * s,
-            h: 12.0 * s,
-        };
-        let edge = Rect {
-            x: tag.x - 1.0 * s,
-            y: tag.y - 1.0 * s,
-            w: tag.w + 2.0 * s,
-            h: tag.h + 2.0 * s,
-        };
-        let below = Rect {
-            y: edge.y + 1.0 * s,
-            ..edge
-        };
-        canvas.soft_shadow(below, below.h / 2.0, ARROW_SHADOW_STEP * s, ARROW_SHADOW_LAYERS, ARROW_SHADOW_ALPHA);
-        canvas.round_rect(edge, edge.h / 2.0, WHITE, 1.0);
-        let r = tag.h / 2.0;
-        let pill = [(tag.x + r, tag.y + r), (tag.x + tag.w - r, tag.y + r), (tag.x + tag.w - r, tag.y + r + 0.01)];
-        canvas.polygon_shaded(&pill, r, shades, 1.0);
-        text.draw(canvas, tag.x + 4.5 * s, tag.y + (tag.h - text.line_height(size)) / 2.0, "AI", size, WHITE);
+        canvas.polygon(&arrow(0.0, 0.0), ARROW_ROUND * s, color, 1.0);
     }
 
     /// "AI 조작 중" in a dark glass capsule at the top of the window, with a stop button.
@@ -1139,7 +1050,7 @@ impl Overlay {
         let stop = "중단";
         let size = SMALL_FONT * s;
         let line = text.line_height(size);
-        let stop_width = text.width(stop, size) + 32.0 * s;
+        let stop_width = text.width(stop, size) + 24.0 * s;
         let width = 32.0 * s + text.width(label, size) + 12.0 * s + stop_width + 5.0 * s;
         let badge = Rect {
             x: (w - width) / 2.0,
@@ -1167,17 +1078,9 @@ impl Overlay {
             h: badge.h - 10.0 * s,
         };
         canvas.round_rect(button, button.h / 2.0, WHITE, 0.18);
-        canvas.icon(
-            Glyph::Square,
-            button.x + 14.0 * s,
-            button.y + button.h / 2.0,
-            10.0 * s,
-            WHITE,
-            1.0,
-        );
         text.draw(
             canvas,
-            button.x + 22.0 * s,
+            button.x + 12.0 * s,
             button.y + (button.h - line) / 2.0 + 1.0 * s,
             stop,
             size,
@@ -1196,15 +1099,6 @@ fn plain(text: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-/// The icon of a capsule button.
-fn button_glyph(hit: Hit) -> Glyph {
-    match hit {
-        Hit::Stop => Glyph::Square,
-        Hit::Decline => Glyph::X,
-        _ => Glyph::Check,
-    }
 }
 
 /// A number in a filled circle: where a proposed action acts, on the session and in the list.
@@ -1249,18 +1143,6 @@ fn controls(state: State, typing: bool) -> (&'static [(&'static str, Hit)], Stri
     (buttons, format!("{first} · Esc {escape}"))
 }
 
-/// The colors of the character's wave of light in a state, from left to right, and how fast it
-/// flows on its own, in radians a second. Waiting and thinking are Siri's blue, white and orange.
-fn palette(state: State) -> ([Color; 3], f32) {
-    match state {
-        State::Idle => ([0x3d_9b_ff, 0xff_ff_ff, 0xff_8f_3a], 0.0),
-        State::Thinking => ([0x3d_9b_ff, 0xff_ff_ff, 0xff_8f_3a], 2.6),
-        State::Acting => ([0x30_d1_58, 0x64_d2_ff, 0x00_c7_be], 1.8),
-        State::Approval => ([0xff_9f_0a, 0xff_d6_0a, 0xff_37_5f], 0.0),
-        State::TakenOver => ([0x8e_8e_93, 0xae_ae_b2, 0x63_63_66], 0.0),
-    }
-}
-
 fn state_label(state: State) -> &'static str {
     match state {
         State::Idle => "대기 중",
@@ -1274,7 +1156,7 @@ fn state_label(state: State) -> &'static str {
 fn state_color(state: State) -> Color {
     match state {
         State::Idle => 0x8e_8e_93,
-        State::Thinking => 0xbf_5a_f2,
+        State::Thinking => 0x0a_84_ff,
         State::Acting => 0x30_d1_58,
         State::Approval => ORANGE,
         State::TakenOver => 0x8e_8e_93,
@@ -1316,7 +1198,7 @@ mod tests {
             // The glass over a screen of the other brightness: the text must still read.
             ("o8-approval-on-dark-screen", State::Approval, false, true, false),
             ("o9-acting-dark-on-light-screen", State::Acting, true, false, false),
-            // The pointer over the character: its galaxy shows.
+            // The pointer over the character: it darkens.
             ("o10-idle-hover", State::Idle, false, true, false),
         ];
         for (name, state, dark, dark_screen, talked) in scenes {
@@ -1384,7 +1266,7 @@ mod tests {
     }
 
     #[test]
-    fn the_character_rises_under_the_pointer_and_settles_back() {
+    fn the_character_darkens_under_the_pointer_and_settles_back() {
         let mut overlay = Overlay::new(None, "api.anthropic.com");
         let mut pixels = vec![0u32; 1280 * 800];
         overlay.paint(&mut pixels, 1280, 800);
@@ -1395,10 +1277,7 @@ mod tests {
         overlay.set_time(overlay.time + HOVER);
         overlay.paint(&mut pixels, 1280, 800);
         assert!((overlay.hover - 1.0).abs() < f32::EPSILON);
-        let spin = overlay.spin;
-        overlay.set_time(overlay.time + 0.01);
-        overlay.paint(&mut pixels, 1280, 800);
-        assert!(overlay.animating() && overlay.spin > spin, "its galaxy turns while hovered");
+        assert!(!overlay.animating(), "it holds still under the pointer");
         assert!(overlay.set_hovered(false));
         overlay.paint(&mut pixels, 1280, 800);
         overlay.set_time(overlay.time + HOVER);

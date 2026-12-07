@@ -8,27 +8,19 @@ use resvg::{tiny_skia, usvg};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Glyph {
-    Sparkles,
     ArrowUp,
-    Square,
     Check,
-    X,
     Hand,
     Pointer,
-    Zap,
 }
 
 impl Glyph {
     fn svg(self) -> &'static str {
         match self {
-            Self::Sparkles => include_str!("../../../assets/icons/lucide/sparkles.svg"),
             Self::ArrowUp => include_str!("../../../assets/icons/lucide/arrow-up.svg"),
-            Self::Square => include_str!("../../../assets/icons/lucide/square.svg"),
             Self::Check => include_str!("../../../assets/icons/lucide/check.svg"),
-            Self::X => include_str!("../../../assets/icons/lucide/x.svg"),
             Self::Hand => include_str!("../../../assets/icons/lucide/hand.svg"),
             Self::Pointer => include_str!("../../../assets/icons/lucide/mouse-pointer-2.svg"),
-            Self::Zap => include_str!("../../../assets/icons/lucide/zap.svg"),
         }
     }
 }
@@ -78,14 +70,10 @@ mod tests {
     #[test]
     fn every_glyph_draws_something_inside_its_square() {
         for glyph in [
-            Glyph::Sparkles,
             Glyph::ArrowUp,
-            Glyph::Square,
             Glyph::Check,
-            Glyph::X,
             Glyph::Hand,
             Glyph::Pointer,
-            Glyph::Zap,
         ] {
             let mask = mask(glyph, 24).unwrap_or_else(|| panic!("{glyph:?} draws"));
             assert_eq!(mask.coverage.len(), 24 * 24);
